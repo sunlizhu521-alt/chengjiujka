@@ -836,6 +836,7 @@ function renderPublicResultConfirm(item) {
     <section class="public-result-confirm">
       <h3>最终展示确认</h3>
       <p>这里填写的是员工查询时看到的最终评审意见，不显示评审人和评审过程。</p>
+      <p>已确认不通过的申请，保存最终意见时自动移出待评审，不发钉钉通知。也可在意见首行写明「最终评审结论：不通过」。</p>
       <form class="public-result-form">
         <label class="field review-comment-field">
           <span>最终展示评审意见 <b>*</b></span>
@@ -844,7 +845,7 @@ function renderPublicResultConfirm(item) {
         ${displayReviewStatus(item) === "待评审" ? `
           <label class="checkline">
             <input type="checkbox" name="confirmRejected" value="1" />
-            <span>最终结论为不通过（保存后更新申请状态）</span>
+            <span>已确认最终结论为不通过</span>
           </label>
         ` : ""}
         <label class="checkline public-result-check">
@@ -1204,6 +1205,7 @@ recordsEl.addEventListener("submit", async (event) => {
       if (!response.ok) throw new Error(result.message || "保存失败");
       replaceRecord(result);
       setAdminMessage(markOnly ? "已标记为不通过，最终意见与展示设置未更改。" :
+        result.reviewStatus === "不通过" ? `最终意见已保存，结果为不通过${result.resultPublished ? "，已向申报人展示" : "，暂未展示"}，未发送钉钉通知。` :
         payload.resultPublished ? "最终评审结果已发布给申报人查询。" : "最终展示意见已保存，暂未发布。", "success");
     } catch (error) {
       setAdminMessage(error.message, "error");

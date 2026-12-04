@@ -2675,15 +2675,19 @@ app.patch("/api/submissions/:id/public-result", requireAdmin, (req, res) => {
   if (record.changeRequest?.status === "requested") {
     return res.status(409).json({ message: "该申请正在等待申报人修改，暂不能发布最终结果。" });
   }
-  if (confirmRejected && record.reviewStatus === "通过") {
+  const reviewStatus = record.reviewStatus || "待评审";
+  const confirmedRejection = record.finalReviewStatus === "不通过";
+  if (confirmRejected && reviewStatus === "通过") {
     return res.status(409).json({ message: "该申请已评审通过，不能在此改为不通过。" });
   }
-  if (record.finalReviewStatus === "不通过" && !finalPublicComment) {
+  if (confirmedRejection && !finalPublicComment) {
     return res.status(400).json({ message: "最终不通过的申请必须保留最终展示评审意见。" });
   }
 
   record.finalPublicComment = finalPublicComment;
-  if ((record.reviewStatus || "待评审") === "待评审" && (confirmRejected || hasSavedRejection(record))) {
+  const pendingRejection = reviewStatus === "待评审" &&
+    (confirmedRejection || confirmRejected || hasSavedRejection(record));
+  if (finalPublicComment && (reviewStatus === "不通过" || pendingRejection)) {
     finalizeRejection(record);
   }
   record.resultPublished = resultPublished;
@@ -2692,15 +2696,17 @@ app.patch("/api/submissions/:id/public-result", requireAdmin, (req, res) => {
   record.updatedAt = new Date().toISOString();
   writeSubmissions(records);
 
-  notifyDingTalk("保存最终展示", [
-    `操作人：${req.authUser.name}`,
-    `申报人：${record.applicantName}`,
-    `成就卡：${record.cardType}`,
-    `申请编号：${record.id}`,
-    `最终结果：${record.reviewStatus || "待评审"}`,
-    `展示状态：${resultPublished ? "已发布" : "暂未发布"}`,
-    `最终展示意见：${finalPublicComment || "未填写"}`
-  ]);
+  if (record.reviewStatus !== "不通过") {
+    notifyDingTalk("保存最终展示", [
+      `操作人：${req.authUser.name}`,
+      `申报人：${record.applicantName}`,
+      `成就卡：${record.cardType}`,
+      `申请编号：${record.id}`,
+      `最终结果：${record.reviewStatus || "待评审"}`,
+      `展示状态：${resultPublished ? "已发布" : "暂未发布"}`,
+      `最终展示意见：${finalPublicComment || "未填写"}`
+    ]);
+  }
 
   res.json(publicSubmissionForReview(record));
 });

@@ -87,7 +87,12 @@ const quietRejection = {
   finalPublicComment: "申报材料未达到本次评审标准。", resultPublished: true,
   resultPublishedAt: "2026-09-13T08:00:00.000Z", resultPublishedBy: "原发布人"
 };
-const seededHistories = [...histories, ...boundaryHistories, ...mixedHistories, savedRejection, unclearOpinion, quietRejection];
+const confirmedRejection = {
+  ...histories[0], id: "confirmed-rejection", applicantName: "已确认结论测试人",
+  finalReviewStatus: "不通过", attachments: [], feedbackFiles: []
+};
+const seededHistories = [...histories, ...boundaryHistories, ...mixedHistories,
+  savedRejection, unclearOpinion, quietRejection, confirmedRejection];
 
 function writeJson(file, value) {
   fs.writeFileSync(file, JSON.stringify(value, null, 2));
@@ -339,6 +344,7 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
       });
 
     assert.equal((await getProgress(rejected)).progressStatus, "已完成");
+    const notificationsBeforeRejection = noticeCount();
     assert.equal((await saveFinalComment(rejected, false)).status, 200);
     const draft = await getProgress(rejected);
     assert.equal(draft.progressStatus, "评审中");
@@ -352,8 +358,11 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     assert.equal(published.resultPublished, true);
     assert.equal(published.reviewStatus, "不通过");
     assert.equal(published.reviewComment, "最终评审意见");
+    assert.equal(noticeCount(), notificationsBeforeRejection);
+    assert.equal(stored().find((item) => item.id === rejected.id).finalReviewStatus, "不通过");
 
     assert.equal((await saveFinalComment(approved, true)).status, 200);
+    assert.equal(noticeCount(), notificationsBeforeRejection + 1);
     assert.equal((await getProgress(approved)).progressStatus, "已完成");
     assert.equal((await getProgress(histories[3])).progressStatus, "待修改");
   });
@@ -369,9 +378,19 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
       ...savedRejection, finalReviewStatus: "不通过", reviewStatus: "不通过", score: ""
     });
     assert.deepEqual(saved.find((item) => item.id === unclearOpinion.id), unclearOpinion);
-    const savedByOpinion = await save(unclearOpinion, { finalPublicComment: "不通过。" });
+    const saveDraft = await save(unclearOpinion, { finalPublicComment: unclearOpinion.finalPublicComment });
+    assert.equal(saveDraft.status, 200);
+    assert.equal((await saveDraft.json()).reviewStatus, "待评审");
+    const notificationsBeforeRejection = noticeCount();
+    const savedByOpinion = await save(unclearOpinion, {
+      finalPublicComment: "最终评审结论：不通过\n请补全本次申报材料。", resultPublished: true
+    });
     assert.equal(savedByOpinion.status, 200);
     assert.equal((await savedByOpinion.json()).reviewStatus, "不通过");
+    const savedByConclusion = await save(confirmedRejection, { finalPublicComment: "请留意申报期限。" });
+    assert.equal(savedByConclusion.status, 200);
+    assert.equal((await savedByConclusion.json()).reviewStatus, "不通过");
+    assert.equal(noticeCount(), notificationsBeforeRejection);
 
     assert.equal((await save(record, { confirmRejected: true })).status, 400);
     const comment = "最终意见：材料未达到评审标准。";
@@ -399,6 +418,7 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     assert.deepEqual(stored().find((item) => item.id === record.id), final);
     assert.equal((await save(record, { finalPublicComment: comment, resultPublished: true })).status, 200);
     assert.equal((await query(record.applicantName)).find((item) => item.id === record.id).progressStatus, "不通过");
+    assert.equal(noticeCount(), notificationsBeforeRejection);
   });
 
   await t.test("仅标记不通过：保留最终意见和展示信息，不通知钉钉", async () => {
