@@ -839,6 +839,12 @@ function renderPublicResultConfirm(item) {
           <span>最终展示评审意见 <b>*</b></span>
           <textarea name="finalPublicComment" rows="3" placeholder="请填写给员工看的最终评审意见。">${escapeHtml(item.finalPublicComment || "")}</textarea>
         </label>
+        ${displayReviewStatus(item) === "待评审" ? `
+          <label class="checkline">
+            <input type="checkbox" name="confirmRejected" value="1" />
+            <span>最终结论为不通过（保存后更新申请状态）</span>
+          </label>
+        ` : ""}
         <label class="checkline public-result-check">
           <input type="checkbox" name="resultPublished" value="1" ${item.resultPublished ? "checked" : ""} />
           <span>确认展示给申报人查询</span>
@@ -1179,7 +1185,8 @@ recordsEl.addEventListener("submit", async (event) => {
     const formData = new FormData(event.target);
     const payload = {
       finalPublicComment: String(formData.get("finalPublicComment") || "").trim(),
-      resultPublished: formData.get("resultPublished") === "1"
+      resultPublished: formData.get("resultPublished") === "1",
+      confirmRejected: formData.get("confirmRejected") === "1"
     };
 
     try {

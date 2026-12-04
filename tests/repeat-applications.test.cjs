@@ -75,7 +75,14 @@ const mixedHistories = [
   { ...histories[4], id: "mixed-expired", applicantName: "混合历史测试人" },
   { ...histories[1], id: "mixed-active", applicantName: "混合历史测试人" }
 ];
-const seededHistories = [...histories, ...boundaryHistories, ...mixedHistories];
+const [savedRejection, unclearOpinion] = [
+  ["历史明确结论", "最终评审结论：不通过\n材料不符合要求。"],
+  ["历史暂未结论", "暂不通过，补充材料后复审。"]
+].map(([label, finalPublicComment], index) => ({
+  ...histories[0], id: `saved-result-${index}`, applicantName: label,
+  finalPublicComment, attachments: [], feedbackFiles: []
+}));
+const seededHistories = [...histories, ...boundaryHistories, ...mixedHistories, savedRejection, unclearOpinion];
 
 function writeJson(file, value) {
   fs.writeFileSync(file, JSON.stringify(value, null, 2));
@@ -335,6 +342,49 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     assert.equal((await saveFinalComment(approved, true)).status, 200);
     assert.equal((await getProgress(approved)).progressStatus, "已完成");
     assert.equal((await getProgress(histories[3])).progressStatus, "待修改");
+  });
+
+  await t.test("保存明确的不通过结论后移出待评审、保留原投票并防止被覆盖", async () => {
+    const record = histories[0];
+    const headers = { "content-type": "application/json", "x-admin-token": "isolated-test-admin" };
+    const save = (history, body) => fetch(`${base}/api/submissions/${history.id}/public-result`, {
+      method: "PATCH", headers, body: JSON.stringify(body)
+    });
+    const saved = stored();
+    assert.deepEqual(saved.find((item) => item.id === savedRejection.id), {
+      ...savedRejection, finalReviewStatus: "不通过", reviewStatus: "不通过", score: ""
+    });
+    assert.deepEqual(saved.find((item) => item.id === unclearOpinion.id), unclearOpinion);
+    const savedByOpinion = await save(unclearOpinion, { finalPublicComment: "不通过。" });
+    assert.equal(savedByOpinion.status, 200);
+    assert.equal((await savedByOpinion.json()).reviewStatus, "不通过");
+
+    assert.equal((await save(record, { confirmRejected: true })).status, 400);
+    const comment = "最终意见：材料未达到评审标准。";
+    const saveResult = await save(record, { confirmRejected: true, finalPublicComment: comment });
+    assert.equal(saveResult.status, 200);
+    assert.equal((await saveResult.json()).reviewStatus, "不通过");
+    const list = await fetch(`${base}/api/submissions`, { headers });
+    assert.equal(list.status, 200);
+    assert.equal((await list.json()).find((item) => item.id === record.id).reviewStatus, "不通过");
+    const privateResult = (await query(record.applicantName)).find((item) => item.id === record.id);
+    assert.equal(privateResult.resultPublished, false);
+    assert.equal(privateResult.reviewComment, "");
+
+    const vote = await fetch(`${base}/api/submissions/${record.id}/review`, {
+      method: "PATCH", headers, body: JSON.stringify({ reviewStatus: "通过" })
+    });
+    assert.equal(vote.status, 409);
+    assert.equal((await save(histories[1], { confirmRejected: true, finalPublicComment: comment })).status, 409);
+    const final = stored().find((item) => item.id === record.id);
+    assert.deepEqual(final.reviewVotes, record.reviewVotes);
+    assert.deepEqual(final.attachments, record.attachments);
+
+    await stop();
+    await start();
+    assert.deepEqual(stored().find((item) => item.id === record.id), final);
+    assert.equal((await save(record, { finalPublicComment: comment, resultPublished: true })).status, 200);
+    assert.equal((await query(record.applicantName)).find((item) => item.id === record.id).progressStatus, "不通过");
   });
 
   await t.test("北京时间跨过有效期边界后即可申请，原记录不被覆盖", async () => {

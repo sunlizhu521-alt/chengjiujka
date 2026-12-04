@@ -1402,6 +1402,34 @@ function calculateFinalReview(votes, cardType) {
   };
 }
 
+function hasSavedRejection(record) {
+  const comment = String(record.finalPublicComment ?? "").trim();
+  if (!comment || comment === "历史数据导入") return false;
+  const voteStatus = calculateFinalReview(record.reviewVotes || {}, record.cardType).reviewStatus;
+  if (voteStatus !== "待评审") return voteStatus === "不通过";
+  const firstLine = comment.split(/\r?\n/u, 1)[0].trim();
+  return /^不通过[。！!]?$/u.test(comment) ||
+    /^(?:最终(?:展示)?(?:评审)?(?:结果|结论)|评审(?:结果|结论))\s*[：:]\s*不通过[。！!]?$/u.test(firstLine);
+}
+
+function finalizeRejection(record) {
+  record.finalReviewStatus = "不通过";
+  record.reviewStatus = "不通过";
+  record.score = "";
+}
+
+function reconcileSavedRejections() {
+  const records = readSubmissions();
+  let changed = 0;
+  for (const record of records) {
+    if ((record.reviewStatus || "待评审") !== "待评审" ||
+        record.changeRequest?.status === "requested" || !hasSavedRejection(record)) continue;
+    finalizeRejection(record);
+    changed++;
+  }
+  if (changed) writeSubmissions(records);
+}
+
 function parseDateOnly(value) {
   if (!value) return null;
   const date = new Date(`${String(value).slice(0, 10)}T00:00:00`);
@@ -2316,6 +2344,9 @@ app.patch("/api/submissions/:id/review", requireReviewUser, requirePageAccess("r
   if (record.changeRequest?.status === "requested") {
     return res.status(409).json({ message: "该申请已驳回等待申报人修改，暂不能评审。" });
   }
+  if (record.finalReviewStatus === "不通过") {
+    return res.status(409).json({ message: "该申请已保存最终不通过结论，不能继续投票。" });
+  }
   if (!Array.isArray(record.feedbackFiles) || record.feedbackFiles.length === 0) {
     return res.status(400).json({ message: "请先上传评审组收集反馈文件，再进行评审。" });
   }
@@ -2414,7 +2445,9 @@ app.post("/api/submissions/:id/change-request", requireAdmin, upload.array("feed
       reviewVotes: record.reviewVotes || {},
       reviewComment: record.reviewComment || "",
       reviewer: record.reviewer || "",
-      reviewDate: record.reviewDate || ""
+      reviewDate: record.reviewDate || "",
+      finalReviewStatus: record.finalReviewStatus || "",
+      finalPublicComment: record.finalPublicComment || ""
     }
   });
   record.feedbackFiles = [...(record.feedbackFiles || []), ...changeFiles];
@@ -2432,6 +2465,7 @@ app.post("/api/submissions/:id/change-request", requireAdmin, upload.array("feed
   record.reviewer = "";
   record.reviewDate = "";
   record.reviewSummary = null;
+  delete record.finalReviewStatus;
   record.finalPublicComment = "";
   record.resultPublished = false;
   record.resultPublishedAt = "";
@@ -2569,6 +2603,7 @@ app.patch("/api/submissions/:id/resubmit", upload.array("attachments", 10), (req
   record.reviewer = "";
   record.reviewDate = "";
   record.reviewSummary = null;
+  delete record.finalReviewStatus;
   record.finalPublicComment = "";
   record.resultPublished = false;
   record.resultPublishedAt = "";
@@ -2609,9 +2644,10 @@ app.patch("/api/submissions/:id/query-secret", requireAdmin, (req, res) => {
 app.patch("/api/submissions/:id/public-result", requireAdmin, (req, res) => {
   const finalPublicComment = String(req.body.finalPublicComment || "").trim();
   const resultPublished = Boolean(req.body.resultPublished);
+  const confirmRejected = req.body.confirmRejected === true;
 
-  if (resultPublished && !finalPublicComment) {
-    return res.status(400).json({ message: "请先补齐最终展示评审意见，再确认展示。" });
+  if ((resultPublished || confirmRejected) && !finalPublicComment) {
+    return res.status(400).json({ message: "请先填写最终展示评审意见。" });
   }
 
   const records = readSubmissions();
@@ -2622,8 +2658,17 @@ app.patch("/api/submissions/:id/public-result", requireAdmin, (req, res) => {
   if (record.changeRequest?.status === "requested") {
     return res.status(409).json({ message: "该申请正在等待申报人修改，暂不能发布最终结果。" });
   }
+  if (confirmRejected && record.reviewStatus === "通过") {
+    return res.status(409).json({ message: "该申请已评审通过，不能在此改为不通过。" });
+  }
+  if (record.finalReviewStatus === "不通过" && !finalPublicComment) {
+    return res.status(400).json({ message: "最终不通过的申请必须保留最终展示评审意见。" });
+  }
 
   record.finalPublicComment = finalPublicComment;
+  if ((record.reviewStatus || "待评审") === "待评审" && (confirmRejected || hasSavedRejection(record))) {
+    finalizeRejection(record);
+  }
   record.resultPublished = resultPublished;
   record.resultPublishedAt = resultPublished ? new Date().toISOString() : "";
   record.resultPublishedBy = resultPublished ? req.authUser.name : "";
@@ -2721,6 +2766,7 @@ app.use((err, req, res, next) => {
   res.status(500).json({ message: "服务器异常，请稍后再试。" });
 });
 
+reconcileSavedRejections();
 scheduleDailyLatestBackup();
 
 app.listen(PORT, () => {

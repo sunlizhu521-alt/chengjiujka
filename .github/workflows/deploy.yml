@@ -119,5 +119,19 @@ jobs:
             test "$POST_USERS" -ge "$BASELINE_USERS"
             test "$POST_UPLOADS" -ge "$BASELINE_UPLOADS"
             echo "Data verified after deploy: submissions=$POST_SUBMISSIONS users=$POST_USERS uploads=$POST_UPLOADS"
+            node -e '
+              const records = JSON.parse(require("fs").readFileSync("data/submissions.json", "utf8"));
+              const finalOpinion = record => String(record.finalPublicComment ?? "").trim();
+              const rejected = records.filter(record => record.finalReviewStatus === "不通过");
+              if (rejected.some(record => record.reviewStatus !== "不通过" || !finalOpinion(record))) {
+                throw new Error("Saved final rejection status is inconsistent");
+              }
+              const pendingWithOpinion = records.filter(record =>
+                (record.reviewStatus || "待评审") === "待评审" &&
+                record.changeRequest?.status !== "requested" &&
+                finalOpinion(record) && finalOpinion(record) !== "历史数据导入"
+              ).length;
+              console.log(`Final review status verified: finalizedRejections=${rejected.length} pendingWithOpinion=${pendingWithOpinion}`);
+            '
             pm2 status chengjiujka
           REMOTE
