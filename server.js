@@ -2641,6 +2641,23 @@ app.patch("/api/submissions/:id/query-secret", requireAdmin, (req, res) => {
   res.json({ message: "查询秘钥已重置。", record: publicSubmissionForReview(record) });
 });
 
+app.patch("/api/submissions/:id/final-rejection", requireAdmin, (req, res) => {
+  const records = readSubmissions();
+  const record = records.find((item) => item.id === req.params.id);
+  if (!record) return res.status(404).json({ message: "未找到提交记录。" });
+  if ((record.reviewStatus || "待评审") !== "待评审" || record.changeRequest?.status === "requested") {
+    return res.status(409).json({ message: "只能标记仍在待评审的申请。" });
+  }
+  const savedOpinion = String(record.finalPublicComment ?? "").trim();
+  if (!savedOpinion || savedOpinion === "历史数据导入") {
+    return res.status(400).json({ message: "请先保存最终展示评审意见。" });
+  }
+  finalizeRejection(record);
+  record.updatedAt = new Date().toISOString();
+  writeSubmissions(records);
+  res.json(publicSubmissionForReview(record));
+});
+
 app.patch("/api/submissions/:id/public-result", requireAdmin, (req, res) => {
   const finalPublicComment = String(req.body.finalPublicComment || "").trim();
   const resultPublished = Boolean(req.body.resultPublished);

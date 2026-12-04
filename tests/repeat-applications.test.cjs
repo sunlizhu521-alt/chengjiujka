@@ -82,7 +82,12 @@ const [savedRejection, unclearOpinion] = [
   ...histories[0], id: `saved-result-${index}`, applicantName: label,
   finalPublicComment, attachments: [], feedbackFiles: []
 }));
-const seededHistories = [...histories, ...boundaryHistories, ...mixedHistories, savedRejection, unclearOpinion];
+const quietRejection = {
+  ...histories[0], id: "quiet-rejection", applicantName: "静默修正测试人",
+  finalPublicComment: "申报材料未达到本次评审标准。", resultPublished: true,
+  resultPublishedAt: "2026-09-13T08:00:00.000Z", resultPublishedBy: "原发布人"
+};
+const seededHistories = [...histories, ...boundaryHistories, ...mixedHistories, savedRejection, unclearOpinion, quietRejection];
 
 function writeJson(file, value) {
   fs.writeFileSync(file, JSON.stringify(value, null, 2));
@@ -128,15 +133,24 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
   }
   const clockFile = path.join(storageDir, "test-clock.cjs");
   fs.writeFileSync(clockFile, `const OriginalDate = Date; const fixed = OriginalDate.parse("2026-09-13T16:30:00Z"); global.Date = class extends OriginalDate { constructor(...args) { super(...(args.length ? args : [fixed])); } static now() { return fixed; } };`);
+  const noticeFile = path.join(storageDir, "notice-count.txt");
+  const noticeSpy = path.join(storageDir, "notice-spy.cjs");
+  fs.writeFileSync(noticeSpy, `const fetchOriginal = global.fetch;
+    global.fetch = (url, options) => {
+      if (url !== process.env.DINGTALK_WEBHOOK) return fetchOriginal(url, options);
+      require("node:fs").appendFileSync(${JSON.stringify(noticeFile)}, ".");
+      return Promise.resolve({ ok: true });
+    };`);
+  const noticeCount = () => fs.existsSync(noticeFile) ? fs.statSync(noticeFile).size : 0;
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   let output = "";
   async function start() {
-    child = spawn(process.execPath, ["--require", clockFile, path.join(repoDir, "server.js")], {
+    child = spawn(process.execPath, ["--require", clockFile, "--require", noticeSpy, path.join(repoDir, "server.js")], {
       cwd: repoDir,
       env: { ...process.env, PORT: String(port), STORAGE_DIR: storageDir,
         ADMIN_TOKEN: "isolated-test-admin", ADMIN_PASSWORD: "isolated-test-password",
-        SESSION_SECRET: "isolated-test-session", DINGTALK_WEBHOOK: "", DINGTALK_SECRET: "" },
+        SESSION_SECRET: "isolated-test-session", DINGTALK_WEBHOOK: "https://example.invalid/test-notice", DINGTALK_SECRET: "" },
       stdio: ["ignore", "pipe", "pipe"]
     });
     child.stdout.on("data", (data) => { output += data; });
@@ -385,6 +399,40 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     assert.deepEqual(stored().find((item) => item.id === record.id), final);
     assert.equal((await save(record, { finalPublicComment: comment, resultPublished: true })).status, 200);
     assert.equal((await query(record.applicantName)).find((item) => item.id === record.id).progressStatus, "不通过");
+  });
+
+  await t.test("仅标记不通过：保留最终意见和展示信息，不通知钉钉", async () => {
+    const headers = { "content-type": "application/json", "x-admin-token": "isolated-test-admin" };
+    const mark = (record, auth = headers) =>
+      fetch(`${base}/api/submissions/${record.id}/final-rejection`, { method: "PATCH", headers: auth });
+    const before = stored();
+    const notices = noticeCount();
+    assert.ok(notices > 0, "普通保存可触发测试通知");
+    assert.ok([401, 403].includes((await mark(quietRejection, {})).status));
+    assert.equal((await mark(histories[1])).status, 409);
+    assert.equal((await mark(histories[3])).status, 409);
+    assert.equal((await mark(boundaryHistories[0])).status, 409);
+    assert.equal((await mark({id: "nonexistent"})).status, 404);
+    const withoutOpinion = before.find((record) => record.reviewStatus === "待评审" && !record.finalPublicComment && !record.changeRequest);
+    assert.ok(withoutOpinion);
+    assert.equal((await mark(withoutOpinion)).status, 400);
+    assert.deepEqual(stored(), before);
+
+    const outcome = await mark(quietRejection);
+    assert.equal(outcome.status, 200);
+    assert.equal((await outcome.json()).reviewStatus, "不通过");
+    assert.equal((await mark(quietRejection)).status, 409);
+    const after = stored();
+    assert.deepEqual(after, before.map((record) => record.id === quietRejection.id ? {
+      ...record, reviewStatus: "不通过", finalReviewStatus: "不通过", score: "",
+      updatedAt: "2026-09-13T16:30:00.000Z"
+    } : record));
+    assert.equal(noticeCount(), notices);
+    assert.equal((await query(quietRejection.applicantName))[0].progressStatus, "不通过");
+    await stop();
+    await start();
+    assert.deepEqual(stored(), after);
+    assert.equal(noticeCount(), notices);
   });
 
   await t.test("北京时间跨过有效期边界后即可申请，原记录不被覆盖", async () => {

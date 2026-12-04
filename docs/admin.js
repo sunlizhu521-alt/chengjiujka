@@ -829,6 +829,8 @@ function renderPublicResultConfirm(item) {
   if (!currentUser || currentUser.role !== "admin") return "";
   if (item.changeRequest?.status === "requested") return "";
   const publishedAt = item.resultPublishedAt ? `发布时间：${formatDate(item.resultPublishedAt)}` : "暂未发布";
+  const savedOpinion = String(item.finalPublicComment ?? "").trim();
+  const canMarkRejection = displayReviewStatus(item) === "待评审" && savedOpinion && savedOpinion !== "历史数据导入";
 
   return `
     <section class="public-result-confirm">
@@ -851,6 +853,7 @@ function renderPublicResultConfirm(item) {
         </label>
         <div class="public-result-actions">
           <button type="submit">保存最终展示</button>
+          ${canMarkRejection ? '<button type="submit" name="finalRejection">仅标记不通过（不发钉钉）</button>' : ""}
           <small>${escapeHtml(publishedAt)}</small>
         </div>
       </form>
@@ -1182,6 +1185,7 @@ recordsEl.addEventListener("submit", async (event) => {
   }
 
   if (event.target.classList.contains("public-result-form")) {
+    const markOnly = event.submitter?.name === "finalRejection";
     const formData = new FormData(event.target);
     const payload = {
       finalPublicComment: String(formData.get("finalPublicComment") || "").trim(),
@@ -1190,15 +1194,17 @@ recordsEl.addEventListener("submit", async (event) => {
     };
 
     try {
-      const response = await fetch(apiUrl(`/api/submissions/${id}/public-result`), {
+      const action = markOnly ? "final-rejection" : "public-result";
+      const response = await fetch(apiUrl(`/api/submissions/${id}/${action}`), {
         method: "PATCH",
-        headers: authHeaders({ "content-type": "application/json" }),
-        body: JSON.stringify(payload)
+        headers: markOnly ? authHeaders() : authHeaders({ "content-type": "application/json" }),
+        body: markOnly ? undefined : JSON.stringify(payload)
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || "保存失败");
       replaceRecord(result);
-      setAdminMessage(payload.resultPublished ? "最终评审结果已发布给申报人查询。" : "最终展示意见已保存，暂未发布。", "success");
+      setAdminMessage(markOnly ? "已标记为不通过，最终意见与展示设置未更改。" :
+        payload.resultPublished ? "最终评审结果已发布给申报人查询。" : "最终展示意见已保存，暂未发布。", "success");
     } catch (error) {
       setAdminMessage(error.message, "error");
     }
