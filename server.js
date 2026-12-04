@@ -1467,11 +1467,17 @@ function chinaDateOnly(now = new Date()) {
   return parseDateOnly(`${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(6, 8)}`);
 }
 
-function isCardWithinValidity(record, now = new Date()) {
+function cardInvalidDate(record) {
   const baseDate = parseDateOnly(record.reviewDate) || parseDateOnly(record.applicationDate);
-  if (!baseDate) return false;
-  const expiresAt = addCalendarMonthsClamped(baseDate, validMonthsForRecord(record));
-  return chinaDateOnly(now) <= expiresAt;
+  if (!baseDate) return null;
+  const invalidDate = addCalendarMonthsClamped(baseDate, validMonthsForRecord(record));
+  invalidDate.setDate(invalidDate.getDate() + 1);
+  return Number.isNaN(invalidDate.getTime()) ? null : invalidDate;
+}
+
+function isCardWithinValidity(record, now = new Date()) {
+  const invalidDate = cardInvalidDate(record);
+  return invalidDate !== null && chinaDateOnly(now) < invalidDate;
 }
 
 function scoreForCardType(cardType, explicitScore = "") {
@@ -1551,6 +1557,7 @@ function buildCoinBalances(records) {
 
 function publicPassedRecord(record, validity, rosterByName = new Map()) {
   const rosterEmployee = rosterByName.get(record.applicantName);
+  const invalidDate = cardInvalidDate(record);
   return {
     applicantName: record.applicantName,
     department: rosterEmployee ? rosterEmployee.department : record.department,
@@ -1558,6 +1565,7 @@ function publicPassedRecord(record, validity, rosterByName = new Map()) {
     score: scoreForCardType(record.cardType, record.score),
     applicationDate: record.applicationDate || "",
     reviewDate: record.reviewDate || "",
+    invalidDate: invalidDate ? localDateString(invalidDate) : "",
     validity,
     employmentStatus: rosterEmployee ? "在职" : "已离职"
   };
@@ -2012,10 +2020,16 @@ app.post("/api/public/passed/export", (req, res) => {
         分值: Number.isFinite(Number(record.score)) ? Number(record.score) : 0,
         有效状态: record.validity === "active" ? "有效期内" : "已过有效期",
         申报日期: excelText(record.applicationDate, 20),
-        评审日期: excelText(record.reviewDate, 20)
+        评审日期: excelText(record.reviewDate, 20),
+        失效日期: parseDateOnly(record.invalidDate) || ""
       }));
 
-  const worksheet = xlsx.utils.json_to_sheet(rows);
+  const worksheet = xlsx.utils.json_to_sheet(rows, { dateNF: "yyyy-mm-dd" });
+  if (!isApplicantSummary) {
+    for (let row = 2; row <= rows.length + 1; row++) {
+      worksheet[`F${row}`].z = "0.00";
+    }
+  }
   worksheet["!cols"] = isApplicantSummary
     ? [{ wch: 8 }, { wch: 16 }, { wch: 12 }, { wch: 18 }, { wch: 12 }]
     : [
@@ -2025,6 +2039,7 @@ app.post("/api/public/passed/export", (req, res) => {
         { wch: 22 },
         { wch: 18 },
         { wch: 10 },
+        { wch: 14 },
         { wch: 14 },
         { wch: 14 },
         { wch: 14 }

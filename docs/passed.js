@@ -128,6 +128,7 @@ function matchesBaseFilters(item) {
     item.score,
     item.applicationDate,
     item.reviewDate,
+    item.invalidDate,
     item.employmentStatus,
     validityText(item.validity)
   ]
@@ -281,7 +282,7 @@ function renderPassedTable(records) {
   updatePagination(passedPrevPage, passedNextPage, passedPageInfo, passedPage, paged.totalPages, records.length);
 
   if (!records.length) {
-    passedTableBody.innerHTML = '<tr><td colspan="9">暂无记录。</td></tr>';
+    passedTableBody.innerHTML = '<tr><td colspan="10">暂无记录。</td></tr>';
     return;
   }
 
@@ -302,6 +303,7 @@ function renderPassedTable(records) {
           <td data-label="有效状态">${escapeHtml(validityText(item.validity))}</td>
           <td data-label="申报日期">${escapeHtml(item.applicationDate || "")}</td>
           <td data-label="评审日期">${escapeHtml(item.reviewDate || "")}</td>
+          <td data-label="失效日期">${escapeHtml(item.invalidDate || "—")}</td>
         </tr>
       `
     )
@@ -449,7 +451,7 @@ async function loadPassedRecords() {
     renderPassedRecords(true);
     setPassedMessage("已更新", "success");
   } catch (error) {
-    passedTableBody.innerHTML = '<tr><td colspan="9">加载失败。</td></tr>';
+    passedTableBody.innerHTML = '<tr><td colspan="10">加载失败。</td></tr>';
     setPassedMessage(error.message, "error");
   }
 }

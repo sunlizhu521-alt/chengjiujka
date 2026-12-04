@@ -7,6 +7,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { test } = require("node:test");
+const xlsx = require("xlsx");
 
 const repoDir = path.resolve(__dirname, "..");
 const cardType = "重复申请测试卡";
@@ -455,6 +456,34 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     assert.equal(noticeCount(), notices);
   });
 
+  await t.test("榜单和明细导出显示首个失效日，缺少日期时留空", async () => {
+    const { active, expired } = await (await fetch(`${base}/api/public/passed`)).json();
+    const entry = (group, label) => group.find((item) => item.applicantName === `回归测试${label}`);
+    assert.equal(entry(active, "一年到期日仍有效").invalidDate, "2026-09-15");
+    assert.equal(entry(expired, "一年到期次日已过期").invalidDate, "2026-09-14");
+    assert.equal(entry(active, "评审日期优先仍有效").invalidDate, "2027-09-14");
+    assert.equal(entry(active, "无评审日期回退申请日").invalidDate, "2027-09-14");
+    const smallBee = entry(active, "小蜜蜂月末半年到期前仍有效");
+    assert.equal(smallBee.invalidDate, "2026-10-01");
+    const missing = entry(expired, "无日期沿用榜单过期口径");
+    assert.equal(missing.invalidDate, "");
+
+    const exported = await fetch(`${base}/api/public/passed/export`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ records: [{ ...smallBee, score: 12.345 }, missing] })
+    });
+    assert.equal(exported.status, 200);
+    const workbook = xlsx.read(Buffer.from(await exported.arrayBuffer()), { cellDates: true, cellNF: true });
+    const detail = workbook.Sheets["榜单明细"];
+    assert.equal(detail.J1.v, "失效日期");
+    assert.equal(detail.J2.t, "d");
+    assert.equal(detail.J2.w, "2026-10-01");
+    assert.equal(detail.J3?.v || "", "");
+    assert.equal(detail.F2.t, "n");
+    assert.equal(detail.F2.v, 12.345);
+    assert.equal(detail.F2.z, "0.00");
+  });
+
   await t.test("北京时间跨过有效期边界后即可申请，原记录不被覆盖", async () => {
     const history = boundaryHistories[0];
     const smallBeeHistory = boundaryHistories.find((record) => record.cardType === "小蜜蜂");
@@ -464,7 +493,7 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     await start();
     const groups = await (await fetch(`${base}/api/public/passed`)).json();
     assert.ok(groups.expired.some((record) => record.applicantName === history.applicantName));
-    assert.ok(groups.expired.some((record) => record.applicantName === smallBeeHistory.applicantName));
+    assert.equal(groups.expired.find((record) => record.applicantName === smallBeeHistory.applicantName).invalidDate, "2026-10-01");
     const response = await submit(history.applicantName);
     assert.equal(response.status, 201);
     assert.equal((await submit(smallBeeHistory.applicantName, { cardType: "小蜜蜂" })).status, 201);
