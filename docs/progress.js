@@ -45,6 +45,7 @@ function applyLoggedInName() {
 
 function progressClass(status) {
   if (status === "已完成") return "completed";
+  if (status === "不通过") return "rejected";
   if (status === "评审中") return "reviewing";
   if (status === "待修改") return "changes-requested";
   return "pending";

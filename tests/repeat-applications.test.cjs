@@ -305,6 +305,38 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     assert.equal(stored().length, before.length + 1);
   });
 
+  await t.test("评审不通过且最终意见确认展示后，员工进度显示不通过", async () => {
+    const rejected = histories[2];
+    const approved = histories[1];
+    const getProgress = async (history) =>
+      (await query(history.applicantName)).find((item) => item.id === history.id);
+    const saveFinalComment = (history, resultPublished) =>
+      fetch(`${base}/api/submissions/${history.id}/public-result`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", "x-admin-token": "isolated-test-admin" },
+        body: JSON.stringify({ finalPublicComment: "最终评审意见", resultPublished })
+      });
+
+    assert.equal((await getProgress(rejected)).progressStatus, "已完成");
+    assert.equal((await saveFinalComment(rejected, false)).status, 200);
+    const draft = await getProgress(rejected);
+    assert.equal(draft.progressStatus, "评审中");
+    assert.equal(draft.resultPublished, false);
+    assert.equal(draft.reviewComment, "");
+    assert.equal(draft.reviewStatus, "");
+
+    assert.equal((await saveFinalComment(rejected, true)).status, 200);
+    const published = await getProgress(rejected);
+    assert.equal(published.progressStatus, "不通过");
+    assert.equal(published.resultPublished, true);
+    assert.equal(published.reviewStatus, "不通过");
+    assert.equal(published.reviewComment, "最终评审意见");
+
+    assert.equal((await saveFinalComment(approved, true)).status, 200);
+    assert.equal((await getProgress(approved)).progressStatus, "已完成");
+    assert.equal((await getProgress(histories[3])).progressStatus, "待修改");
+  });
+
   await t.test("北京时间跨过有效期边界后即可申请，原记录不被覆盖", async () => {
     const history = boundaryHistories[0];
     const smallBeeHistory = boundaryHistories.find((record) => record.cardType === "小蜜蜂");

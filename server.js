@@ -1204,7 +1204,11 @@ function publicReviewResult(record) {
     (!wasResubmitted && (normalizedRecord.feedbackFiles || []).length > 0) ||
     normalizedRecord.reviewStatus === "通过" ||
     normalizedRecord.reviewStatus === "不通过";
-  const progressStatus = changesRequested ? "待修改" : isPublished ? "已完成" : hasReviewActivity ? "评审中" : "待评审";
+  const publishedStatus = normalizedRecord.reviewStatus === "不通过" &&
+    String(normalizedRecord.finalPublicComment ?? "").trim()
+    ? "不通过"
+    : "已完成";
+  const progressStatus = changesRequested ? "待修改" : isPublished ? publishedStatus : hasReviewActivity ? "评审中" : "待评审";
 
   if (changesRequested) {
     const changeFiles = normalizeFileList(normalizedRecord.changeRequest.files || []);

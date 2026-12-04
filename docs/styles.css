@@ -811,6 +811,7 @@ small {
   color: #166534;
 }
 
+.progress-status.rejected,
 .progress-status.changes-requested {
   background: #fee2e2;
   color: #b91c1c;
