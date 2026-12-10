@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>成就卡评审台</title>
-    <link rel="stylesheet" href="./styles.css?v=20260814-01" />
+    <link rel="stylesheet" href="./styles.css?v=20261211-02" />
   </head>
   <body>
     <header class="topbar nav-only">
@@ -101,28 +101,35 @@
 
         <details class="panel" id="companyAwardPanel" hidden>
           <summary><strong>公司颁发成就卡</strong></summary>
-          <form id="companyAwardForm" class="card-config-fields">
-            <p class="card-config-wide">无需员工申请或评审投票。确认后卡片即生效并计入榜单。已持有同卡且仍有效、或同卡有未处理申请时，不能重复颁发。</p>
-            <label class="field">
-              <span>获奖员工</span>
-              <select id="companyAwardEmployee" name="applicantName" required>
-                <option value="">请选择员工</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>成就卡</span>
-              <select id="companyAwardCard" name="cardType" required>
-                <option value="">请选择成就卡</option>
-              </select>
-            </label>
-            <label class="field card-config-wide">
-              <span>颁发说明</span>
-              <textarea name="reason" rows="3" maxlength="500" required placeholder="请说明颁发原因，员工可在进度查询中查看。"></textarea>
-            </label>
-            <div class="card-config-wide">
-              <button id="companyAwardSubmit" type="submit">颁发成就卡</button>
-              <p id="companyAwardMessage" class="message" role="status"></p>
-            </div>
+          <form id="companyAwardForm">
+            <fieldset id="companyAwardFields" class="card-config-fields company-award-fields">
+              <p class="card-config-wide">一次可向最多 200 名员工颁发同一张成就卡，使用同一份说明，无需员工申请或评审投票。同卡已有效或有待处理申请时，本批不颁发。</p>
+              <div class="card-config-wide company-award-picker">
+                <label class="field">
+                  <span>获奖员工</span>
+                  <input id="companyAwardSearch" type="search" placeholder="按姓名或部门搜索" autocomplete="off" disabled />
+                </label>
+                <div id="companyAwardEmployeeList" class="company-award-roster" role="group" aria-label="勾选获奖员工">等待加载花名册。</div>
+                <div>
+                  <strong id="companyAwardSelectedCount" aria-live="polite">已选 0 人</strong>
+                  <button id="companyAwardClear" type="button" class="secondary-button" disabled>清空已选</button>
+                </div>
+                <p id="companyAwardSelectedNames" class="company-award-selected" hidden></p>
+              </div>
+              <label class="field">
+                <span>成就卡</span>
+                <select id="companyAwardCard" name="cardType" required>
+                  <option value="">请选择成就卡</option>
+                </select>
+              </label>
+              <label class="field card-config-wide">
+                <span>颁发说明</span>
+                <textarea name="reason" rows="3" maxlength="500" required placeholder="请说明颁发原因，员工可在进度查询中查看。"></textarea>
+              </label>
+              <div class="card-config-wide"><button type="submit">颁发成就卡</button></div>
+            </fieldset>
+            <p id="companyAwardMessage" class="message" role="status"></p>
+            <ul id="companyAwardConflicts" class="message error company-award-conflicts" hidden></ul>
           </form>
         </details>
 
@@ -196,6 +203,6 @@
     <script src="./config.js?v=20260701-01" defer></script>
     <script src="./card-data.js?v=20260611-23" defer></script>
     <script src="./nav.js?v=20260713-03" defer></script>
-    <script src="./admin.js?v=20261211-01" defer></script>
+    <script src="./admin.js?v=20261211-02" defer></script>
   </body>
 </html>

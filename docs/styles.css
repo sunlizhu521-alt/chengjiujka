@@ -2040,6 +2040,39 @@ small {
   grid-column: 1 / -1;
 }
 
+.company-award-fields {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+}
+
+.company-award-picker {
+  display: grid;
+  gap: 8px;
+}
+
+.company-award-roster {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 6px 12px;
+  max-height: 15rem;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.company-award-roster .permission-checkbox {
+  white-space: normal;
+}
+
+.company-award-selected,
+.company-award-conflicts {
+  max-height: 8rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .card-config-switch {
   display: grid;
   grid-template-columns: auto 1fr;

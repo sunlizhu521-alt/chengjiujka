@@ -22,6 +22,9 @@ const pageLabels = {
 };
 let permissionPages = Object.entries(pageLabels).map(([key, label]) => ({ key, label }));
 let permissionUsers = [];
+let companyAwardRoster = null;
+const companyAwardRecipients = new Set();
+const companyAwardLimit = 200;
 
 const loginPanel = document.querySelector("#loginPanel");
 const reviewApp = document.querySelector("#reviewApp");
@@ -48,10 +51,15 @@ const reviewPanel = document.querySelector("#reviewPanel");
 const reviewToolbar = document.querySelector("#reviewToolbar");
 const companyAwardPanel = document.querySelector("#companyAwardPanel");
 const companyAwardForm = document.querySelector("#companyAwardForm");
-const companyAwardEmployee = document.querySelector("#companyAwardEmployee");
+const companyAwardFields = document.querySelector("#companyAwardFields");
+const companyAwardSearch = document.querySelector("#companyAwardSearch");
+const companyAwardEmployeeList = document.querySelector("#companyAwardEmployeeList");
+const companyAwardSelectedCount = document.querySelector("#companyAwardSelectedCount");
+const companyAwardSelectedNames = document.querySelector("#companyAwardSelectedNames");
+const companyAwardClear = document.querySelector("#companyAwardClear");
 const companyAwardCard = document.querySelector("#companyAwardCard");
-const companyAwardSubmit = document.querySelector("#companyAwardSubmit");
 const companyAwardMessage = document.querySelector("#companyAwardMessage");
+const companyAwardConflicts = document.querySelector("#companyAwardConflicts");
 const summaryRow = document.querySelector("#summaryRow");
 const adminMessage = document.querySelector("#adminMessage");
 const cardConfigPanel = document.querySelector("#cardConfigPanel");
@@ -270,68 +278,125 @@ function setCompanyAwardMessage(text, type) {
   companyAwardMessage.className = `message ${type || ""}`;
 }
 
+function showCompanyAwardConflicts(conflicts = []) {
+  companyAwardConflicts.innerHTML = conflicts.map((item) =>
+    `<li>${escapeHtml(item.applicantName)}：${escapeHtml(item.message)}</li>`
+  ).join("");
+  companyAwardConflicts.hidden = conflicts.length === 0;
+}
+
+function renderCompanyAwardSelection() {
+  companyAwardSelectedCount.textContent = `已选 ${companyAwardRecipients.size} 人`;
+  companyAwardSelectedNames.textContent = [...companyAwardRecipients].join("、");
+  companyAwardSelectedNames.hidden = companyAwardRecipients.size === 0;
+  companyAwardClear.disabled = companyAwardRecipients.size === 0;
+}
+
+function renderCompanyAwardEmployees() {
+  if (!companyAwardRoster) return;
+  const keyword = companyAwardSearch.value.trim().toLowerCase();
+  const employees = companyAwardRoster.filter((employee) =>
+    `${employee.name} ${employee.department || ""}`.toLowerCase().includes(keyword)
+  );
+  companyAwardEmployeeList.innerHTML = employees.map((employee) => {
+    const label = [employee.name, employee.department].filter(Boolean).join(" · ");
+    return `<label class="permission-checkbox"><input type="checkbox" value="${escapeHtml(employee.name)}"${companyAwardRecipients.has(employee.name) ? " checked" : ""} />${escapeHtml(label)}</label>`;
+  }).join("") || (companyAwardRoster.length ? "没有匹配的员工。" : "花名册中没有员工。");
+}
+
 companyAwardPanel.addEventListener("toggle", async () => {
   if (!companyAwardPanel.open || !isRootAdminUser()) return;
   const token = authToken;
-  const selected = companyAwardEmployee.value;
-  companyAwardEmployee.disabled = true;
-  companyAwardEmployee.innerHTML = '<option value="">正在加载花名册…</option>';
+  companyAwardRoster = null;
+  companyAwardSearch.disabled = true;
+  companyAwardEmployeeList.textContent = "正在加载花名册…";
 
   try {
     const response = await fetch(apiUrl("/api/roster"), { cache: "no-store" });
     const result = await response.json();
     if (token !== authToken) return;
     if (!response.ok) throw new Error(result.message || "花名册加载失败");
-    const employees = Array.isArray(result.employees) ? result.employees.filter((employee) => employee.name) : [];
-    companyAwardEmployee.innerHTML = `<option value="">${employees.length ? "请选择员工" : "花名册中没有员工"}</option>` + employees.map((employee) => {
-      const label = [employee.name, employee.department].filter(Boolean).join(" · ");
-      return `<option value="${escapeHtml(employee.name)}">${escapeHtml(label)}</option>`;
-    }).join("");
-    companyAwardEmployee.value = employees.some((employee) => employee.name === selected) ? selected : "";
-    companyAwardEmployee.disabled = employees.length === 0;
+    companyAwardRoster = Array.isArray(result.employees) ? result.employees.filter((employee) => employee.name) : [];
+    companyAwardSearch.disabled = companyAwardRoster.length === 0;
+    renderCompanyAwardEmployees();
   } catch {
     if (token !== authToken) return;
-    companyAwardEmployee.innerHTML = '<option value="">花名册加载失败，请折叠后重试</option>';
+    companyAwardEmployeeList.textContent = "花名册加载失败，请折叠后重试。";
   }
+});
+
+companyAwardSearch.addEventListener("input", renderCompanyAwardEmployees);
+companyAwardEmployeeList.addEventListener("change", (event) => {
+  const checkbox = event.target.closest('input[type="checkbox"]');
+  if (!checkbox || companyAwardFields.disabled) return;
+  if (checkbox.checked) {
+    if (!companyAwardRecipients.has(checkbox.value) && companyAwardRecipients.size >= companyAwardLimit) {
+      checkbox.checked = false;
+      setCompanyAwardMessage(`每次最多选择 ${companyAwardLimit} 名员工。`, "error");
+      return;
+    }
+    companyAwardRecipients.add(checkbox.value);
+  } else {
+    companyAwardRecipients.delete(checkbox.value);
+  }
+  renderCompanyAwardSelection();
+});
+companyAwardClear.addEventListener("click", () => {
+  companyAwardRecipients.clear();
+  renderCompanyAwardSelection();
+  renderCompanyAwardEmployees();
 });
 
 companyAwardForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!isRootAdminUser() || companyAwardEmployee.disabled || companyAwardSubmit.disabled) return;
+  if (!isRootAdminUser() || companyAwardSearch.disabled || companyAwardFields.disabled) return;
   const data = new FormData(companyAwardForm);
   const payload = {
-    applicantName: companyAwardEmployee.value,
+    applicantNames: [...companyAwardRecipients],
     cardType: companyAwardCard.value,
     reason: String(data.get("reason") || "").trim()
   };
-  if (!payload.applicantName || !payload.cardType || !payload.reason) {
+  const count = payload.applicantNames.length;
+  if (!count || !payload.cardType || !payload.reason) {
     setCompanyAwardMessage("请选择员工和成就卡，并填写颁发说明。", "error");
     return;
   }
-  const recipient = companyAwardEmployee.selectedOptions[0].textContent;
-  if (!window.confirm(`确认向 ${recipient} 颁发「${payload.cardType}」？颁发后立即生效并计入榜单。`)) return;
+  const recipientPreview = payload.applicantNames.slice(0, 10).join("、") + (count > 10 ? "等（完整名单见已选列表）" : "");
+  if (!window.confirm(`确认向 ${count} 人颁发「${payload.cardType}」？\n${recipientPreview}\n颁发后立即生效并计入榜单。`)) return;
 
   const token = authToken;
-  companyAwardSubmit.disabled = true;
+  companyAwardFields.disabled = true;
   setCompanyAwardMessage("正在颁发…", "");
+  showCompanyAwardConflicts();
   try {
     const response = await fetch(apiUrl("/api/admin/company-awards"), {
       method: "POST",
       headers: authHeaders({ "content-type": "application/json" }),
       body: JSON.stringify(payload)
     });
-    const record = await response.json().catch(() => ({}));
+    const result = await response.json().catch(() => ({}));
     if (token !== authToken) return;
-    if (!response.ok || !record.id) throw new Error(record.message || "颁发失败，请刷新记录后核实。");
-    allRecords = [record, ...allRecords.filter((item) => item.id !== record.id)];
+    if (!response.ok) {
+      if (Array.isArray(result.conflicts)) showCompanyAwardConflicts(result.conflicts);
+      throw new Error(result.message || "颁发失败，请刷新记录后核实。");
+    }
+    const records = result.records;
+    if (!Array.isArray(records) || records.length !== count || records.some((record) => !record?.id)) {
+      throw new Error("未收到完整颁发结果，请刷新记录后核实。");
+    }
+    const newIds = new Set(records.map((record) => record.id));
+    allRecords = [...records, ...allRecords.filter((item) => !newIds.has(item.id))];
     currentRecordIndex = 0;
     renderRecords();
     companyAwardForm.reset();
-    setCompanyAwardMessage(`已向 ${record.applicantName} 颁发「${record.cardType}」，记录编号：${record.id}。`, "success");
+    companyAwardRecipients.clear();
+    renderCompanyAwardSelection();
+    renderCompanyAwardEmployees();
+    setCompanyAwardMessage(`已向 ${records.length} 人颁发「${payload.cardType}」。`, "success");
   } catch (error) {
     if (token === authToken) setCompanyAwardMessage(error.message, "error");
   } finally {
-    if (token === authToken) companyAwardSubmit.disabled = false;
+    if (token === authToken) companyAwardFields.disabled = false;
   }
 });
 
@@ -1060,8 +1125,14 @@ function showLogin() {
   reviewApp.style.display = "none";
   companyAwardPanel.open = false;
   companyAwardForm.reset();
-  companyAwardSubmit.disabled = false;
+  companyAwardFields.disabled = false;
+  companyAwardSearch.disabled = true;
+  companyAwardRoster = null;
+  companyAwardRecipients.clear();
+  companyAwardEmployeeList.textContent = "等待加载花名册。";
+  renderCompanyAwardSelection();
   setCompanyAwardMessage("", "");
+  showCompanyAwardConflicts();
   setupForm.hidden = true;
   setAuthMode("login");
   allRecords = [];

@@ -12,6 +12,7 @@ const xlsx = require("xlsx");
 const repoDir = path.resolve(__dirname, "..");
 const cardType = "重复申请测试卡";
 const awardRecipient = "公司颁发测试人";
+const batchRecipient = "批量颁发测试人";
 const querySecret = "repeat-application-test-only";
 const secretHash = crypto.createHash("sha256").update(querySecret).digest("hex");
 const histories = [
@@ -118,7 +119,7 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
   fs.mkdirSync(dataDir);
   fs.mkdirSync(uploadDir);
   const names = [...new Set(seededHistories.map((record) => record.applicantName)), "首次测试人", "并发测试人"];
-  const rosterNames = [...names, awardRecipient];
+  const rosterNames = [...names, awardRecipient, batchRecipient];
   writeJson(path.join(dataDir, "roster.json"), {
     employees: rosterNames.map((name) => ({ name, department: "测试部门", position: "测试岗位" })),
     departments: ["测试部门"], count: rosterNames.length
@@ -155,6 +156,15 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
   const noticeCount = () => fs.existsSync(noticeFile) ? fs.statSync(noticeFile).size : 0;
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
+  const jsonPost = (url, body, headers = {}) => fetch(`${base}${url}`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body)
+  });
+  async function loginAs(name, secret) {
+    const response = await jsonPost("/api/auth/login", { name, secret });
+    const { token } = await response.json();
+    assert.ok(token, `无法取得测试账号 ${name} 的会话`);
+    return { "x-review-token": token };
+  }
   let output = "";
   async function start() {
     child = spawn(process.execPath, ["--require", clockFile, "--require", noticeSpy, path.join(repoDir, "server.js")], {
@@ -507,15 +517,6 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
   });
 
   await t.test("仅孙立柱账号能直接颁发，按有效期入榜，不创建员工账号或成就币记录", async () => {
-    const jsonPost = (url, body, headers = {}) => fetch(`${base}${url}`, {
-      method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body)
-    });
-    const loginAs = async (name, secret) => {
-      const response = await jsonPost("/api/auth/login", { name, secret });
-      const { token } = await response.json();
-      assert.ok(token, `无法取得测试账号 ${name} 的会话`);
-      return { "x-review-token": token };
-    };
     const admin = await loginAs("孙立柱", "isolated-test-password");
     const otherAdmin = await loginAs("其他管理员", querySecret);
     const employee = await loginAs("首次测试人", querySecret);
@@ -580,5 +581,55 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     await stop();
     await start();
     assert.equal((await query(awardRecipient)).length, 2);
+  });
+
+  await t.test("公司颁发可选多人，每人一条、逐个校验，任一冲突不部分颁发", async () => {
+    const admin = await loginAs("孙立柱", "isolated-test-password");
+    const otherAdmin = await loginAs("其他管理员", querySecret);
+    const batch = (applicantNames, card = cardType, auth = admin) => jsonPost("/api/admin/company-awards", {
+      applicantNames, cardType: card, reason: "同一张卡的批量颁发测试"
+    }, auth);
+    const before = stored();
+    const notices = noticeCount();
+    const coinsFile = path.join(dataDir, "coin-records.json");
+    const coinsBefore = fs.readFileSync(coinsFile, "utf8");
+    assert.equal((await batch([batchRecipient], cardType, otherAdmin)).status, 403);
+    for (const invalid of [[], "不是数组", null, [" "], [batchRecipient, 1], Array(201).fill(batchRecipient)]) {
+      assert.equal((await batch(invalid)).status, 400);
+    }
+    const blocked = await batch([batchRecipient, awardRecipient, "首次测试人", "未入花名册测试人"]);
+    assert.equal(blocked.status, 400);
+    const { conflicts } = await blocked.json();
+    assert.deepEqual(conflicts.map((item) => item.applicantName), [awardRecipient, "首次测试人", "未入花名册测试人"]);
+    assert.match(conflicts[0].message, /有效期内/);
+    assert.match(conflicts[1].message, /待处理申请/);
+    assert.match(conflicts[2].message, /不在最新花名册/);
+    assert.deepEqual(stored(), before);
+
+    const card = "季度测试卡";
+    const recipients = [batchRecipient, "并发测试人"];
+    const results = await Promise.all([
+      batch([...recipients, ` ${batchRecipient} `], card),
+      batch([...recipients, batchRecipient], card)
+    ]);
+    assert.deepEqual(results.map((result) => result.status).sort(), [201, 409]);
+    const issued = await results.find((result) => result.status === 201).json();
+    const rejected = await results.find((result) => result.status === 409).json();
+    assert.deepEqual(rejected.conflicts.map((item) => item.applicantName), recipients);
+    assert.equal(issued.count, recipients.length);
+    assert.deepEqual(issued.records.map((record) => record.applicantName), recipients);
+    assert.equal(new Set(issued.records.map((record) => record.id)).size, recipients.length);
+    assert.ok(issued.records.every((record) => record.cardType === card && record.awardedBy === "孙立柱" && record.source === "company-award" && record.reviewStatus === "通过" && record.resultPublished));
+    const after = stored();
+    assert.equal(new Set(after.map((record) => record.id)).size, after.length);
+    assert.deepEqual(after.slice(2), before);
+    assert.ok(after.slice(0, 2).every((record) => record.description === "同一张卡的批量颁发测试"));
+    const { active } = await (await fetch(`${base}/api/public/passed`)).json();
+    assert.equal(active.filter((record) => recipients.includes(record.applicantName) && record.cardType === card).length, 2);
+    assert.equal(fs.readFileSync(coinsFile, "utf8"), coinsBefore);
+    assert.equal(noticeCount(), notices);
+    await stop();
+    await start();
+    assert.deepEqual(stored(), after);
   });
 });

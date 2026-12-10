@@ -2348,46 +2348,72 @@ app.post("/api/admin/company-awards", (req, res) => {
   if (!issuer || issuer.name !== adminName || issuer.role !== "admin") {
     return res.status(403).json({ message: "请使用孙立柱管理员账号登录后颁发成就卡。" });
   }
-  const [applicantName, cardType, reason] = ["applicantName", "cardType", "reason"].map((field) =>
-    typeof req.body?.[field] === "string" ? req.body[field].trim() : ""
-  );
-  if (!applicantName || !cardType || !reason || reason.length > 500) {
-    return res.status(400).json({ message: "请选择员工和成就卡，并填写 1–500 字的颁发说明。" });
+  const body = req.body || {};
+  const isBatch = Object.hasOwn(body, "applicantNames");
+  const names = isBatch ? body.applicantNames : [body.applicantName];
+  if (!Array.isArray(names) || names.length < 1 || names.length > 200 ||
+      names.some((name) => typeof name !== "string" || !name.trim())) {
+    return res.status(400).json({ message: "请选择 1–200 位花名册中的员工。" });
   }
-  const employee = findRosterEmployee(applicantName);
-  if (!employee) return res.status(400).json({ message: "所选员工不在最新花名册内。" });
+  const applicantNames = [...new Set(names.map((name) => name.trim()))];
+  const cardType = typeof body.cardType === "string" ? body.cardType.trim() : "";
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+  if (!cardType || !reason || reason.length > 500) {
+    return res.status(400).json({ message: "请选择成就卡，并填写 1–500 字的颁发说明。" });
+  }
   const cardIsConfigured = Object.keys(activeCardDetails).length
     ? Object.hasOwn(activeCardDetails, cardType)
     : cardTypes.has(cardType);
   if (!cardIsConfigured) return res.status(400).json({ message: "请从系统已配置的成就卡中选择。" });
 
+  const employees = new Map(readRoster().employees.map((employee) => [employee.name, employee]));
   const records = readSubmissions();
   const now = new Date();
-  const sameCard = records.filter((record) => record.applicantName === applicantName && record.cardType === cardType);
-  if (sameCard.some((record) => record.reviewStatus === "通过" && isCardWithinValidity(record, now))) {
-    return res.status(409).json({ message: "该员工已有同款卡且仍在有效期内，不能重复颁发。" });
+  const matchingCardRecords = records.filter((record) => record.cardType === cardType);
+  const conflicts = [];
+  let invalidRecipient = false;
+  for (const applicantName of applicantNames) {
+    let message;
+    if (!employees.has(applicantName)) {
+      invalidRecipient = true;
+      message = "所选员工不在最新花名册内。";
+    } else {
+      const sameCard = matchingCardRecords.filter((record) => record.applicantName === applicantName);
+      if (sameCard.some((record) => record.reviewStatus === "通过" && isCardWithinValidity(record, now))) {
+        message = "该员工已有同款卡且仍在有效期内，不能重复颁发。";
+      } else if (sameCard.some((record) => (record.reviewStatus || "待评审") === "待评审" || record.changeRequest?.status === "requested")) {
+        message = "该员工有同款卡的待处理申请，请先处理原申请。";
+      }
+    }
+    if (message) conflicts.push({ applicantName, message });
   }
-  if (sameCard.some((record) => (record.reviewStatus || "待评审") === "待评审" || record.changeRequest?.status === "requested")) {
-    return res.status(409).json({ message: "该员工有同款卡的待处理申请，请先处理原申请。" });
+  if (conflicts.length) {
+    return res.status(invalidRecipient ? 400 : 409).json({
+      message: isBatch ? "有员工不符合颁发条件，本次未颁发。" : conflicts[0].message,
+      conflicts
+    });
   }
 
   const issuedAt = now.toISOString();
   const issueDate = localDateString(chinaDateOnly(now));
-  const record = {
-    id: createSubmissionId(records, now), source: companyAwardSource,
-    applicantName, cardType, department: employee.department, position: employee.position,
-    description: reason, applicationDate: issueDate, submittedAt: issuedAt,
+  const firstId = createSubmissionId(records, now);
+  const datePrefix = firstId.slice(0, 8);
+  const firstSequence = Number(firstId.slice(8));
+  const score = scoreForCardType(cardType, activeCardDetails[cardType]?.score);
+  const awardedRecords = applicantNames.map((applicantName, index) => ({
+    id: `${datePrefix}${String(firstSequence + index).padStart(3, "0")}`, source: companyAwardSource,
+    applicantName, cardType, department: employees.get(applicantName).department, position: employees.get(applicantName).position,
+    description: reason, applicationDate: issueDate, submittedAt: issuedAt, score,
     awardedBy: issuer.name, awardedAt: issuedAt,
     reviewStatus: "通过", reviewDate: issueDate, reviewVotes: {},
-    score: scoreForCardType(cardType, activeCardDetails[cardType]?.score),
     resultPublished: true, resultPublishedAt: issuedAt, resultPublishedBy: issuer.name,
     finalPublicComment: reason,
     querySecretHash: records.find((item) => item.applicantName === applicantName && item.querySecretHash)?.querySecretHash || "",
     attachments: [], feedbackFiles: []
-  };
-  records.unshift(record);
-  writeSubmissions(records);
-  res.status(201).json(publicSubmissionForReview(record));
+  }));
+  writeSubmissions([...awardedRecords, ...records]);
+  const issuedRecords = awardedRecords.map(publicSubmissionForReview);
+  res.status(201).json(isBatch ? { records: issuedRecords, count: issuedRecords.length } : issuedRecords[0]);
 });
 
 app.patch("/api/submissions/:id/review", requireReviewUser, requirePageAccess("reviewPage"), (req, res) => {
