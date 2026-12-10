@@ -11,6 +11,7 @@ const xlsx = require("xlsx");
 
 const repoDir = path.resolve(__dirname, "..");
 const cardType = "重复申请测试卡";
+const awardRecipient = "公司颁发测试人";
 const querySecret = "repeat-application-test-only";
 const secretHash = crypto.createHash("sha256").update(querySecret).digest("hex");
 const histories = [
@@ -117,20 +118,24 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
   fs.mkdirSync(dataDir);
   fs.mkdirSync(uploadDir);
   const names = [...new Set(seededHistories.map((record) => record.applicantName)), "首次测试人", "并发测试人"];
+  const rosterNames = [...names, awardRecipient];
   writeJson(path.join(dataDir, "roster.json"), {
-    employees: names.map((name) => ({ name, department: "测试部门", position: "测试岗位" })),
-    departments: ["测试部门"], count: names.length
+    employees: rosterNames.map((name) => ({ name, department: "测试部门", position: "测试岗位" })),
+    departments: ["测试部门"], count: rosterNames.length
   });
-  writeJson(path.join(dataDir, "users.json"), Object.fromEntries(names.map((name) => [name, {
-    id: `test-${name}`, name, role: "user", secretHash,
-    pageAccess: ["applicationPage", "progressQuery"], mustChangeSecret: false
-  }])));
+  writeJson(path.join(dataDir, "users.json"), Object.fromEntries([
+    ...names.map((name) => [name, {
+      id: `test-${name}`, name, role: "user", secretHash,
+      pageAccess: ["applicationPage", "progressQuery"], mustChangeSecret: false
+    }]),
+    ["其他管理员", { name: "其他管理员", role: "admin", secretHash }]
+  ]));
   writeJson(path.join(dataDir, "submissions.json"), seededHistories);
   writeJson(path.join(dataDir, "card-config.json"), {
     [cardType]: { isOpen: true, definition: "重复申请回归测试", score: 10, cycle: "一年" },
     季度测试卡: { isOpen: true, definition: "季度回归测试", score: 10, cycle: "一季度" },
     小蜜蜂: { isOpen: true, definition: "小蜜蜂固定半年回归测试", score: 10, cycle: "一年" },
-    未开放测试卡: { isOpen: false, definition: "未开放" }
+    未开放测试卡: { isOpen: false, definition: "未开放", score: 5, cycle: "一季度" }
   });
   for (const record of seededHistories) {
     for (const file of [...record.attachments, ...record.feedbackFiles]) {
@@ -499,5 +504,81 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     assert.equal((await submit(smallBeeHistory.applicantName, { cardType: "小蜜蜂" })).status, 201);
     assert.deepEqual(stored().find((record) => record.id === history.id), history);
     assert.notEqual(response.body.id, history.id);
+  });
+
+  await t.test("仅孙立柱账号能直接颁发，按有效期入榜，不创建员工账号或成就币记录", async () => {
+    const jsonPost = (url, body, headers = {}) => fetch(`${base}${url}`, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body)
+    });
+    const loginAs = async (name, secret) => {
+      const response = await jsonPost("/api/auth/login", { name, secret });
+      const { token } = await response.json();
+      assert.ok(token, `无法取得测试账号 ${name} 的会话`);
+      return { "x-review-token": token };
+    };
+    const admin = await loginAs("孙立柱", "isolated-test-password");
+    const otherAdmin = await loginAs("其他管理员", querySecret);
+    const employee = await loginAs("首次测试人", querySecret);
+    const award = (changes = {}, auth = admin) => jsonPost("/api/admin/company-awards", {
+      applicantName: awardRecipient, cardType, reason: " 公司表彰测试 ", ...changes
+    }, auth);
+    const before = stored();
+    const notices = noticeCount();
+    const coinsFile = path.join(dataDir, "coin-records.json");
+    const coinsBefore = fs.readFileSync(coinsFile, "utf8");
+    for (const auth of [{}, otherAdmin, employee, { "x-admin-token": "isolated-test-admin" }]) {
+      assert.equal((await award({}, auth)).status, 403);
+    }
+    for (const invalid of [{ applicantName: "不在花名册" }, { cardType: "未配置卡" }, { reason: " " }, { reason: [] }, { reason: "长".repeat(501) }]) {
+      assert.equal((await award(invalid)).status, 400);
+    }
+    for (const blocked of [histories[1].applicantName, histories[3].applicantName, "首次测试人"]) {
+      assert.equal((await award({ applicantName: blocked })).status, 409);
+    }
+    assert.deepEqual(stored(), before);
+
+    const requests = await Promise.all([award({ score: 99999, awardedBy: "其他管理员" }), award()]);
+    assert.deepEqual(requests.map((response) => response.status).sort(), [201, 409]);
+    const issued = await requests.find((response) => response.status === 201).json();
+    assert.equal(issued.source, "company-award");
+    assert.equal(issued.awardedBy, "孙立柱");
+    assert.equal(issued.reviewDate, "2026-10-01");
+    assert.equal(issued.reviewStatus, "通过");
+    assert.equal(String(issued.score), "10");
+    assert.equal(issued.resultPublished, true);
+    assert.equal(issued.department, "测试部门");
+    assert.equal(issued.description, "公司表彰测试");
+    assert.deepEqual(issued.reviewVotes, {});
+    assert.equal(issued.querySecretHash, undefined);
+
+    const closedAward = await award({ cardType: "未开放测试卡" });
+    assert.equal(closedAward.status, 201);
+    assert.equal((await closedAward.json()).score, "5");
+    const { active } = await (await fetch(`${base}/api/public/passed`)).json();
+    const newCards = active.filter((record) => record.applicantName === awardRecipient);
+    assert.equal(newCards.length, 2);
+    assert.equal(newCards.find((record) => record.cardType === cardType).invalidDate, "2027-10-02");
+    assert.equal(newCards.find((record) => record.cardType === "未开放测试卡").invalidDate, "2027-01-02");
+    for (const [action, payload] of [["review", { reviewStatus: "不通过" }], ["public-result", { finalPublicComment: "改动", resultPublished: false }]]) {
+      const response = await fetch(`${base}/api/submissions/${issued.id}/${action}`, {
+        method: "PATCH", headers: { "content-type": "application/json", ...admin }, body: JSON.stringify(payload)
+      });
+      assert.equal(response.status, 409);
+    }
+    assert.equal((await submit(awardRecipient)).status, 409);
+    assert.equal((await query(awardRecipient)).length, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, "users.json"), "utf8"))[awardRecipient], undefined);
+    assert.equal((await jsonPost("/api/auth/register", { name: awardRecipient, secret: querySecret })).status, 200);
+    const progress = await query(awardRecipient);
+    assert.equal(progress.length, 2);
+    assert.ok(progress.every((record) => record.progressStatus === "已颁发" && record.source === "company-award"));
+    assert.equal(progress.find((record) => record.id === issued.id).reviewComment, "公司表彰测试");
+    // Preserve pre-existing submissions and do not add an application or coin notification.
+    assert.deepEqual(stored().slice(2), before);
+    assert.equal(fs.readFileSync(coinsFile, "utf8"), coinsBefore);
+    assert.equal(noticeCount(), notices);
+    await stop();
+    await start();
+    assert.equal((await query(awardRecipient)).length, 2);
   });
 });

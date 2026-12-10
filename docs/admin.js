@@ -46,6 +46,12 @@ const nextRecordBtn = document.querySelector("#nextRecordBtn");
 const recordsEl = document.querySelector("#records");
 const reviewPanel = document.querySelector("#reviewPanel");
 const reviewToolbar = document.querySelector("#reviewToolbar");
+const companyAwardPanel = document.querySelector("#companyAwardPanel");
+const companyAwardForm = document.querySelector("#companyAwardForm");
+const companyAwardEmployee = document.querySelector("#companyAwardEmployee");
+const companyAwardCard = document.querySelector("#companyAwardCard");
+const companyAwardSubmit = document.querySelector("#companyAwardSubmit");
+const companyAwardMessage = document.querySelector("#companyAwardMessage");
 const summaryRow = document.querySelector("#summaryRow");
 const adminMessage = document.querySelector("#adminMessage");
 const cardConfigPanel = document.querySelector("#cardConfigPanel");
@@ -167,6 +173,8 @@ function applyAdminModule() {
 
   reviewPanel.hidden = false;
   reviewToolbar.hidden = !showReview;
+  companyAwardPanel.hidden = !showReview || !isRootAdminUser();
+  if (!companyAwardPanel.hidden) renderCompanyAwardCards();
   summaryRow.hidden = !showReview;
   recordsEl.hidden = !showReview;
   adminMessage.hidden = !showReview;
@@ -245,6 +253,87 @@ function authHeaders(extra = {}) {
     "x-review-token": authToken
   };
 }
+
+function renderCompanyAwardCards() {
+  const selected = companyAwardCard.value;
+  const configured = Object.entries(cardDetails);
+  const cards = configured.length ? configured : Array.from(cardFilter.options).filter((item) => item.value).map((item) => [item.value, {}]);
+  companyAwardCard.innerHTML = '<option value="">请选择成就卡</option>' + cards.map(([name, detail]) => {
+    const label = detail.isOpen === false ? `${name}（未开放自助申请）` : name;
+    return `<option value="${escapeHtml(name)}">${escapeHtml(label)}</option>`;
+  }).join("");
+  companyAwardCard.value = cards.some(([name]) => name === selected) ? selected : "";
+}
+
+function setCompanyAwardMessage(text, type) {
+  companyAwardMessage.textContent = text;
+  companyAwardMessage.className = `message ${type || ""}`;
+}
+
+companyAwardPanel.addEventListener("toggle", async () => {
+  if (!companyAwardPanel.open || !isRootAdminUser()) return;
+  const token = authToken;
+  const selected = companyAwardEmployee.value;
+  companyAwardEmployee.disabled = true;
+  companyAwardEmployee.innerHTML = '<option value="">正在加载花名册…</option>';
+
+  try {
+    const response = await fetch(apiUrl("/api/roster"), { cache: "no-store" });
+    const result = await response.json();
+    if (token !== authToken) return;
+    if (!response.ok) throw new Error(result.message || "花名册加载失败");
+    const employees = Array.isArray(result.employees) ? result.employees.filter((employee) => employee.name) : [];
+    companyAwardEmployee.innerHTML = `<option value="">${employees.length ? "请选择员工" : "花名册中没有员工"}</option>` + employees.map((employee) => {
+      const label = [employee.name, employee.department].filter(Boolean).join(" · ");
+      return `<option value="${escapeHtml(employee.name)}">${escapeHtml(label)}</option>`;
+    }).join("");
+    companyAwardEmployee.value = employees.some((employee) => employee.name === selected) ? selected : "";
+    companyAwardEmployee.disabled = employees.length === 0;
+  } catch {
+    if (token !== authToken) return;
+    companyAwardEmployee.innerHTML = '<option value="">花名册加载失败，请折叠后重试</option>';
+  }
+});
+
+companyAwardForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!isRootAdminUser() || companyAwardEmployee.disabled || companyAwardSubmit.disabled) return;
+  const data = new FormData(companyAwardForm);
+  const payload = {
+    applicantName: companyAwardEmployee.value,
+    cardType: companyAwardCard.value,
+    reason: String(data.get("reason") || "").trim()
+  };
+  if (!payload.applicantName || !payload.cardType || !payload.reason) {
+    setCompanyAwardMessage("请选择员工和成就卡，并填写颁发说明。", "error");
+    return;
+  }
+  const recipient = companyAwardEmployee.selectedOptions[0].textContent;
+  if (!window.confirm(`确认向 ${recipient} 颁发「${payload.cardType}」？颁发后立即生效并计入榜单。`)) return;
+
+  const token = authToken;
+  companyAwardSubmit.disabled = true;
+  setCompanyAwardMessage("正在颁发…", "");
+  try {
+    const response = await fetch(apiUrl("/api/admin/company-awards"), {
+      method: "POST",
+      headers: authHeaders({ "content-type": "application/json" }),
+      body: JSON.stringify(payload)
+    });
+    const record = await response.json().catch(() => ({}));
+    if (token !== authToken) return;
+    if (!response.ok || !record.id) throw new Error(record.message || "颁发失败，请刷新记录后核实。");
+    allRecords = [record, ...allRecords.filter((item) => item.id !== record.id)];
+    currentRecordIndex = 0;
+    renderRecords();
+    companyAwardForm.reset();
+    setCompanyAwardMessage(`已向 ${record.applicantName} 颁发「${record.cardType}」，记录编号：${record.id}。`, "success");
+  } catch (error) {
+    if (token === authToken) setCompanyAwardMessage(error.message, "error");
+  } finally {
+    if (token === authToken) companyAwardSubmit.disabled = false;
+  }
+});
 
 function setPermissionMessage(text, type) {
   permissionMessage.textContent = text;
@@ -659,7 +748,8 @@ function filteredRecords() {
       item.position,
       item.description,
       item.reviewComment,
-      item.reviewer
+      item.reviewer,
+      item.awardedBy
     ]
       .join(" ")
       .toLowerCase();
@@ -879,12 +969,14 @@ function renderRecords() {
   updatePagerButtons(records.length);
 
   const item = records[currentRecordIndex];
+  const isCompanyAward = item.source === "company-award";
   const detail = cardDetails[item.cardType] || { applicationRules: [], reviewRules: [], score: "" };
-  const autoScore = detail.score || "";
+  const autoScore = isCompanyAward ? (item.score ?? detail.score ?? "") : detail.score || "";
+  const scoreLabel = autoScore === "" ? "未配置" : `${autoScore}分`;
   const attachments = renderAttachmentPreviewList(item.attachments || [], item.id, "apply");
   const currentStatus = displayReviewStatus(item);
   const deleteButton = canDeleteAnyStatusSubmission()
-    ? `<button type="button" class="delete-submission-record-btn danger-button" data-id="${escapeHtml(item.id)}">删除申请</button>`
+    ? `<button type="button" class="delete-submission-record-btn danger-button" data-id="${escapeHtml(item.id)}">${isCompanyAward ? "删除颁发记录" : "删除申请"}</button>`
     : "";
 
   recordsEl.innerHTML = `
@@ -892,11 +984,11 @@ function renderRecords() {
       <div class="record-head">
         <div>
           <h3 class="record-title">${escapeHtml(item.cardType)} - ${escapeHtml(item.applicantName)}</h3>
-          <p>申请编号：${escapeHtml(item.id || "")}</p>
-          <p>提交时间：${escapeHtml(formatDate(item.submittedAt))}</p>
+          <p>${isCompanyAward ? "颁发编号" : "申请编号"}：${escapeHtml(item.id || "")}</p>
+          <p>${isCompanyAward ? "颁发时间" : "提交时间"}：${escapeHtml(formatDate(item.awardedAt || item.submittedAt))}</p>
         </div>
         <div class="record-head-actions">
-          <span class="${badgeClass(currentStatus)}">${escapeHtml(currentStatus)}</span>
+          <span class="${badgeClass(currentStatus)}">${isCompanyAward ? "公司颁发" : escapeHtml(currentStatus)}</span>
           ${deleteButton}
         </div>
       </div>
@@ -904,30 +996,32 @@ function renderRecords() {
       <div class="record-grid">
         <div><strong>部门</strong>${escapeHtml(item.department)}</div>
         <div><strong>岗位</strong>${escapeHtml(item.position)}</div>
-        <div><strong>联系方式</strong>${escapeHtml(item.contact || "未填写")}</div>
-        <div><strong>申报日期</strong>${escapeHtml(item.applicationDate)}</div>
-        <div><strong>成就卡分值</strong>${escapeHtml(autoScore ? `${autoScore}分` : "未配置")}</div>
+        <div><strong>${isCompanyAward ? "颁发人" : "联系方式"}</strong>${escapeHtml((isCompanyAward ? item.awardedBy : item.contact) || "未填写")}</div>
+        <div><strong>${isCompanyAward ? "颁发日期" : "申报日期"}</strong>${escapeHtml(item.applicationDate)}</div>
+        <div><strong>成就卡分值</strong>${escapeHtml(scoreLabel)}</div>
         <div><strong>最终结果</strong>${escapeHtml(currentStatus)}</div>
       </div>
 
+      ${isCompanyAward ? "" : `
       <section class="review-reference">
         <h3>评审参考</h3>
         <div class="meta-grid">
           <div class="meta"><strong>周期</strong>${escapeHtml(detail.cycle || "未配置")}</div>
-          <div class="meta"><strong>分值</strong>${escapeHtml(autoScore ? `${autoScore}分` : "未配置")}</div>
+          <div class="meta"><strong>分值</strong>${escapeHtml(scoreLabel)}</div>
         </div>
         <p><strong>成就卡定义：</strong>${escapeHtml(detail.definition || "未配置")}</p>
         <p><strong>申请细则：</strong></p>
         ${renderRuleList(detail.applicationRules || [])}
         <p><strong>评审细则：</strong></p>
         ${renderRuleList(detail.reviewRules || [])}
-      </section>
+      </section>`}
 
       <div class="description-block">
-        <strong>申报说明</strong>
+        <strong>${isCompanyAward ? "颁发说明" : "申报说明"}</strong>
         <p>${escapeHtml(item.description)}</p>
       </div>
 
+      ${isCompanyAward ? "" : `
       <div class="attachments">
         <strong>申请材料预览</strong>
         <div class="attachment-preview-list">${attachments}</div>
@@ -936,7 +1030,7 @@ function renderRecords() {
       ${renderChangeRequest(item)}
       ${renderFeedbackFiles(item)}
       ${renderReviewForm(item)}
-      ${renderPublicResultConfirm(item)}
+      ${renderPublicResultConfirm(item)}`}
     </article>
   `;
 }
@@ -964,6 +1058,10 @@ function showLogin() {
   loginPanel.style.display = "";
   reviewApp.hidden = true;
   reviewApp.style.display = "none";
+  companyAwardPanel.open = false;
+  companyAwardForm.reset();
+  companyAwardSubmit.disabled = false;
+  setCompanyAwardMessage("", "");
   setupForm.hidden = true;
   setAuthMode("login");
   allRecords = [];
@@ -1251,7 +1349,10 @@ recordsEl.addEventListener("click", (event) => {
     const id = deleteButton.dataset.id;
     const record = allRecords.find((item) => item.id === id);
     const label = record ? `${record.applicantName} - ${record.cardType}` : id;
-    if (!window.confirm(`确认删除申请记录：${label}？删除后附件也会一起删除。`)) return;
+    const prompt = record?.source === "company-award"
+      ? `确认删除公司颁发记录：${label}？删除后将不再计入榜单。`
+      : `确认删除申请记录：${label}？删除后附件也会一起删除。`;
+    if (!window.confirm(prompt)) return;
 
     deleteButton.disabled = true;
     deleteButton.textContent = "删除中...";

@@ -44,7 +44,7 @@ function applyLoggedInName() {
 }
 
 function progressClass(status) {
-  if (status === "已完成") return "completed";
+  if (status === "已完成" || status === "已颁发") return "completed";
   if (status === "不通过") return "rejected";
   if (status === "评审中") return "reviewing";
   if (status === "待修改") return "changes-requested";
@@ -99,13 +99,14 @@ function renderRecords(records) {
   }
 
   progressResults.innerHTML = records.map((item) => {
+    const companyAward = item.source === "company-award";
     const progress = item.progressStatus || "待评审";
     const finalStatus = normalizeFinalStatus(item.reviewStatus);
     const finalBlock = item.resultPublished
       ? `
         <div class="progress-final-result">
-          <p><strong>最终结果：</strong>${escapeHtml(finalStatus)}</p>
-          <p><strong>最终评审意见：</strong>${escapeHtml(item.reviewComment || "暂无最终评审意见")}</p>
+          ${companyAward ? "" : `<p><strong>最终结果：</strong>${escapeHtml(finalStatus)}</p>`}
+          <p><strong>${companyAward ? "颁发说明" : "最终评审意见"}：</strong>${escapeHtml(item.reviewComment || (companyAward ? "暂无颁发说明" : "暂无最终评审意见"))}</p>
         </div>
       `
       : "";
@@ -117,8 +118,10 @@ function renderRecords(records) {
           <span class="progress-status ${progressClass(progress)}">${escapeHtml(progress)}</span>
         </div>
         <div class="result-grid">
-          <div><span>申报日期</span>${escapeHtml(item.applicationDate || "未填写")}</div>
-          <div><span>评审日期</span>${escapeHtml(item.resultPublished ? item.reviewDate || "未填写" : "暂未完成")}</div>
+          ${companyAward
+            ? `<div><span>来源</span>公司颁发</div><div><span>颁发日期</span>${escapeHtml(item.reviewDate || "未填写")}</div>`
+            : `<div><span>申报日期</span>${escapeHtml(item.applicationDate || "未填写")}</div>
+               <div><span>评审日期</span>${escapeHtml(item.resultPublished ? item.reviewDate || "未填写" : "暂未完成")}</div>`}
           <div><span>成就卡分值</span>${escapeHtml(item.resultPublished && item.score ? `${item.score}分` : "暂未确定")}</div>
         </div>
         ${renderChangeRequest(item)}

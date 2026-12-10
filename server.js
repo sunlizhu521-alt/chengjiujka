@@ -34,6 +34,7 @@ const computedCache = {
 };
 
 const adminName = "孙立柱";
+const companyAwardSource = "company-award";
 const reviewerNames = ["王斌", "惠李伟", "蒋炳兰", "任蒨"];
 const reviewMemberNames = [adminName, ...reviewerNames];
 const reviewStatuses = new Set(["通过", "不通过"]);
@@ -550,6 +551,7 @@ function addSubmissionApplicantsToUsers(users) {
     const records = readSubmissions();
     const deletedUsers = new Set(readDeletedUsers());
     records.forEach((record) => {
+      if (record.source === companyAwardSource) return;
       const name = String(record.applicantName || "").trim();
       if (!name || users[name] || deletedUsers.has(name)) return;
       users[name] = {
@@ -576,7 +578,7 @@ function buildUserStats(submissions = readSubmissions()) {
     const name = String(record.applicantName || "").trim();
     if (!name) return stats;
     const current = stats.get(name) || { submitted: 0, passed: 0 };
-    current.submitted += 1;
+    if (record.source !== companyAwardSource) current.submitted += 1;
     if (record.reviewStatus === "通过") current.passed += 1;
     stats.set(name, current);
     return stats;
@@ -1208,7 +1210,8 @@ function publicReviewResult(record) {
     String(normalizedRecord.finalPublicComment ?? "").trim()
     ? "不通过"
     : "已完成";
-  const progressStatus = changesRequested ? "待修改" : isPublished ? publishedStatus : hasReviewActivity ? "评审中" : "待评审";
+  const isCompanyAward = normalizedRecord.source === companyAwardSource;
+  const progressStatus = changesRequested ? "待修改" : isPublished ? (isCompanyAward ? "已颁发" : publishedStatus) : hasReviewActivity ? "评审中" : "待评审";
 
   if (changesRequested) {
     const changeFiles = normalizeFileList(normalizedRecord.changeRequest.files || []);
@@ -1266,7 +1269,8 @@ function publicReviewResult(record) {
     reviewStatus: normalizedRecord.reviewStatus,
     score: normalizedRecord.score,
     reviewComment: normalizedRecord.finalPublicComment || "暂无最终评审意见。",
-    reviewDate: normalizedRecord.reviewDate
+    reviewDate: normalizedRecord.reviewDate,
+    ...(isCompanyAward ? { source: companyAwardSource } : {})
   };
 }
 
@@ -2339,6 +2343,53 @@ app.get("/api/submissions", requireReviewUser, requirePageAccess("reviewPage", "
   res.json(publicSubmissionsPayload());
 });
 
+app.post("/api/admin/company-awards", (req, res) => {
+  const issuer = verifySession(req.get("x-review-token"));
+  if (!issuer || issuer.name !== adminName || issuer.role !== "admin") {
+    return res.status(403).json({ message: "请使用孙立柱管理员账号登录后颁发成就卡。" });
+  }
+  const [applicantName, cardType, reason] = ["applicantName", "cardType", "reason"].map((field) =>
+    typeof req.body?.[field] === "string" ? req.body[field].trim() : ""
+  );
+  if (!applicantName || !cardType || !reason || reason.length > 500) {
+    return res.status(400).json({ message: "请选择员工和成就卡，并填写 1–500 字的颁发说明。" });
+  }
+  const employee = findRosterEmployee(applicantName);
+  if (!employee) return res.status(400).json({ message: "所选员工不在最新花名册内。" });
+  const cardIsConfigured = Object.keys(activeCardDetails).length
+    ? Object.hasOwn(activeCardDetails, cardType)
+    : cardTypes.has(cardType);
+  if (!cardIsConfigured) return res.status(400).json({ message: "请从系统已配置的成就卡中选择。" });
+
+  const records = readSubmissions();
+  const now = new Date();
+  const sameCard = records.filter((record) => record.applicantName === applicantName && record.cardType === cardType);
+  if (sameCard.some((record) => record.reviewStatus === "通过" && isCardWithinValidity(record, now))) {
+    return res.status(409).json({ message: "该员工已有同款卡且仍在有效期内，不能重复颁发。" });
+  }
+  if (sameCard.some((record) => (record.reviewStatus || "待评审") === "待评审" || record.changeRequest?.status === "requested")) {
+    return res.status(409).json({ message: "该员工有同款卡的待处理申请，请先处理原申请。" });
+  }
+
+  const issuedAt = now.toISOString();
+  const issueDate = localDateString(chinaDateOnly(now));
+  const record = {
+    id: createSubmissionId(records, now), source: companyAwardSource,
+    applicantName, cardType, department: employee.department, position: employee.position,
+    description: reason, applicationDate: issueDate, submittedAt: issuedAt,
+    awardedBy: issuer.name, awardedAt: issuedAt,
+    reviewStatus: "通过", reviewDate: issueDate, reviewVotes: {},
+    score: scoreForCardType(cardType, activeCardDetails[cardType]?.score),
+    resultPublished: true, resultPublishedAt: issuedAt, resultPublishedBy: issuer.name,
+    finalPublicComment: reason,
+    querySecretHash: records.find((item) => item.applicantName === applicantName && item.querySecretHash)?.querySecretHash || "",
+    attachments: [], feedbackFiles: []
+  };
+  records.unshift(record);
+  writeSubmissions(records);
+  res.status(201).json(publicSubmissionForReview(record));
+});
+
 app.patch("/api/submissions/:id/review", requireReviewUser, requirePageAccess("reviewPage"), (req, res) => {
   const reviewStatus = String(req.body.reviewStatus || "").trim();
   const reviewComment = String(req.body.reviewComment || "").trim();
@@ -2355,6 +2406,9 @@ app.patch("/api/submissions/:id/review", requireReviewUser, requirePageAccess("r
   const record = records.find((item) => item.id === req.params.id);
   if (!record) {
     return res.status(404).json({ message: "未找到提交记录。" });
+  }
+  if (record.source === companyAwardSource) {
+    return res.status(409).json({ message: "公司颁发的成就卡无需评审。" });
   }
   if (record.changeRequest?.status === "requested") {
     return res.status(409).json({ message: "该申请已驳回等待申报人修改，暂不能评审。" });
@@ -2404,6 +2458,10 @@ app.post("/api/submissions/:id/feedback-files", requireAdmin, upload.array("feed
     return res.status(404).json({ message: "未找到提交记录。" });
   }
 
+  if (record.source === companyAwardSource) {
+    removeUploadedFiles(req.files);
+    return res.status(409).json({ message: "公司颁发的成就卡无需上传评审反馈。" });
+  }
   const uploadedFiles = req.files.map(uploadedFileInfo);
   record.feedbackFiles = [...(record.feedbackFiles || []), ...uploadedFiles];
   if (record.changeRequest?.status === "requested") {
@@ -2686,6 +2744,9 @@ app.patch("/api/submissions/:id/public-result", requireAdmin, (req, res) => {
   const record = records.find((item) => item.id === req.params.id);
   if (!record) {
     return res.status(404).json({ message: "未找到提交记录。" });
+  }
+  if (record.source === companyAwardSource) {
+    return res.status(409).json({ message: "公司颁发的成就卡不适用评审结果编辑。" });
   }
   if (record.changeRequest?.status === "requested") {
     return res.status(409).json({ message: "该申请正在等待申报人修改，暂不能发布最终结果。" });
