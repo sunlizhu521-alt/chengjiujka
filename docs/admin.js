@@ -43,6 +43,7 @@ const currentUserLabel = document.querySelector("#currentUserLabel");
 const logoutBtn = document.querySelector("#logoutBtn");
 const cardFilter = document.querySelector("#cardFilter");
 const statusFilter = document.querySelector("#statusFilter");
+const feedbackFilter = document.querySelector("#feedbackFilter");
 const searchInput = document.querySelector("#searchInput");
 const prevRecordBtn = document.querySelector("#prevRecordBtn");
 const nextRecordBtn = document.querySelector("#nextRecordBtn");
@@ -801,11 +802,15 @@ function renderAttachmentPreviewList(files, recordId, groupName) {
 function filteredRecords() {
   const card = cardFilter.value;
   const status = statusFilter.value;
+  const feedback = feedbackFilter.value;
   const keyword = searchInput.value.trim().toLowerCase();
 
   return allRecords.filter((item) => {
     const matchesCard = !card || item.cardType === card;
     const matchesStatus = !status || displayReviewStatus(item) === status;
+    const hasFeedback = Array.isArray(item.feedbackFiles) && item.feedbackFiles.length > 0;
+    const matchesFeedback = !feedback ||
+      (item.source !== "company-award" && feedback === (hasFeedback ? "uploaded" : "missing"));
     const haystack = [
       item.cardType,
       item.applicantName,
@@ -818,7 +823,7 @@ function filteredRecords() {
     ]
       .join(" ")
       .toLowerCase();
-    return matchesCard && matchesStatus && (!keyword || haystack.includes(keyword));
+    return matchesCard && matchesStatus && matchesFeedback && (!keyword || haystack.includes(keyword));
   });
 }
 
@@ -1478,7 +1483,7 @@ nextRecordBtn.addEventListener("click", () => {
   renderRecords();
 });
 
-[cardFilter, statusFilter, searchInput].forEach((input) => {
+[cardFilter, statusFilter, feedbackFilter, searchInput].forEach((input) => {
   input.addEventListener("input", () => {
     currentRecordIndex = 0;
     renderRecords();

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>成就卡评审台</title>
-    <link rel="stylesheet" href="./styles.css?v=20261211-02" />
+    <link rel="stylesheet" href="./styles.css?v=20261211-03" />
   </head>
   <body>
     <header class="topbar nav-only">
@@ -86,6 +86,14 @@
                <option>待修改</option>
                <option>通过</option>
                <option>不通过</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>评审组反馈文件</span>
+            <select id="feedbackFilter">
+              <option value="">全部</option>
+              <option value="uploaded">已上传</option>
+              <option value="missing">未上传</option>
             </select>
           </label>
           <div class="toolbar-pager" aria-label="记录切换">
@@ -203,6 +211,6 @@
     <script src="./config.js?v=20260701-01" defer></script>
     <script src="./card-data.js?v=20260611-23" defer></script>
     <script src="./nav.js?v=20260713-03" defer></script>
-    <script src="./admin.js?v=20261211-02" defer></script>
+    <script src="./admin.js?v=20261211-03" defer></script>
   </body>
 </html>
