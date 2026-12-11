@@ -320,7 +320,12 @@ function dingtalkSummary(action, lines = []) {
 
 function dingtalkMarkdown(action, lines = []) {
   const safeLines = lines.map((line) => String(line || "").trim()).filter(Boolean);
-  return [`### 成就卡系统提醒`, `**${dingtalkSummary(action, safeLines)}**`, ...safeLines].join("\n\n");
+  return [
+    "### 成就卡系统提醒",
+    "[打开成就卡评审台](http://129.211.9.242:4005/admin.html#reviewPanel)",
+    `**${dingtalkSummary(action, safeLines)}**`,
+    ...safeLines
+  ].join("\n\n");
 }
 
 async function sendDingTalkNotice(action, lines = []) {

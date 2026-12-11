@@ -145,15 +145,17 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
   }
   const clockFile = path.join(storageDir, "test-clock.cjs");
   fs.writeFileSync(clockFile, `const OriginalDate = Date; const fixed = OriginalDate.parse("2026-09-13T16:30:00Z"); global.Date = class extends OriginalDate { constructor(...args) { super(...(args.length ? args : [fixed])); } static now() { return fixed; } };`);
-  const noticeFile = path.join(storageDir, "notice-count.txt");
+  const noticeFile = path.join(storageDir, "notices.jsonl");
   const noticeSpy = path.join(storageDir, "notice-spy.cjs");
   fs.writeFileSync(noticeSpy, `const fetchOriginal = global.fetch;
     global.fetch = (url, options) => {
       if (url !== process.env.DINGTALK_WEBHOOK) return fetchOriginal(url, options);
-      require("node:fs").appendFileSync(${JSON.stringify(noticeFile)}, ".");
+      require("node:fs").appendFileSync(${JSON.stringify(noticeFile)}, options.body + "\\n");
       return Promise.resolve({ ok: true });
     };`);
-  const noticeCount = () => fs.existsSync(noticeFile) ? fs.statSync(noticeFile).size : 0;
+  const readNotices = () => fs.existsSync(noticeFile)
+    ? fs.readFileSync(noticeFile, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+  const noticeCount = () => readNotices().length;
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const jsonPost = (url, body, headers = {}) => fetch(`${base}${url}`, {
@@ -631,5 +633,16 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     await stop();
     await start();
     assert.deepEqual(stored(), after);
+  });
+
+  await t.test("发出的所有钉钉群通知均带不含登录凭证的评审台链接", () => {
+    const notices = readNotices();
+    assert.ok(notices.some((item) => item.markdown.title.includes("提交了成就卡申请")));
+    assert.ok(notices.some((item) => item.markdown.title.includes("保存了最终展示")));
+    const expectedLink = "[打开成就卡评审台](http://129.211.9.242:4005/admin.html#reviewPanel)";
+    for (const item of notices) {
+      assert.equal(item.msgtype, "markdown");
+      assert.equal(item.markdown.text.split("\n\n")[1], expectedLink);
+    }
   });
 });
