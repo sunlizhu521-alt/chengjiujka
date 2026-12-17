@@ -110,6 +110,26 @@ async function freePort() {
   return port;
 }
 
+function readBorderedExport(bytes, range) {
+  const book = xlsx.read(bytes, { cellDates: true, cellNF: true, cellStyles: true, bookFiles: true });
+  const styles = book.files["xl/styles.xml"].content.toString();
+  const borders = [...styles.matchAll(/<border>(.*?)<\/border>/g)];
+  const sheet = book.files["xl/worksheets/sheet1.xml"].content.toString();
+  const cells = [...sheet.matchAll(/<c r="([A-Z]+\d+)"([^>]*)>/g)];
+  const { e } = xlsx.utils.decode_range(range);
+  assert.equal(book.Sheets[book.SheetNames[0]]["!ref"], range);
+  assert.equal(cells.length, (e.r + 1) * (e.c + 1));
+  assert.equal(book.Styles.CellXf[0].borderId, 0);
+  for (const [, ref, attrs] of cells) {
+    const index = Number(attrs.match(/\bs="(\d+)"/)?.[1] || 0);
+    const border = borders[book.Styles.CellXf[index].borderId][1];
+    for (const side of ["left", "right", "top", "bottom"]) {
+      assert.ok(border.includes(`<${side} style="thin"`), `${ref} 缺少 ${side} 实线`);
+    }
+  }
+  return book;
+}
+
 test("仅通过且有效的同一卡项禁止重复申请，历史、权限及持久化不变", async (t) => {
   const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), "chengjiujka-repeat-test-"));
   let child;
@@ -490,7 +510,7 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
       body: JSON.stringify({ records: [{ ...smallBee, score: 12.345 }, missing] })
     });
     assert.equal(exported.status, 200);
-    const workbook = xlsx.read(Buffer.from(await exported.arrayBuffer()), { cellDates: true, cellNF: true });
+    const workbook = readBorderedExport(Buffer.from(await exported.arrayBuffer()), "A1:J3");
     const detail = workbook.Sheets["榜单明细"];
     assert.equal(detail.J1.v, "失效日期");
     assert.equal(detail.J2.t, "d");
@@ -499,6 +519,20 @@ test("仅通过且有效的同一卡项禁止重复申请，历史、权限及�
     assert.equal(detail.F2.t, "n");
     assert.equal(detail.F2.v, 12.345);
     assert.equal(detail.F2.z, "0.00");
+  });
+
+  await t.test("人员汇总导出的表头、零值和空白格均带四边实线，数值保留精度", async () => {
+    const response = await jsonPost("/api/public/passed/export", {
+      view: "summary", records: [{ applicantName: "00123", count: 0, score: 12.345 }]
+    });
+    assert.equal(response.status, 200);
+    const summary = readBorderedExport(Buffer.from(await response.arrayBuffer()), "A1:E2").Sheets["人员汇总"];
+    assert.equal(summary.B2.v, "00123");
+    assert.equal(summary.C2.v, "");
+    assert.equal(summary.D2.v, 0);
+    assert.equal(summary.D2.z, "0.00");
+    assert.equal(summary.E2.v, 12.345);
+    assert.equal(summary.E2.z, "0.00");
   });
 
   await t.test("北京时间跨过有效期边界后即可申请，原记录不被覆盖", async () => {

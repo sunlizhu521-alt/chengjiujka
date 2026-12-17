@@ -2054,6 +2054,27 @@ app.get("/api/public/passed", (req, res) => {
   res.json(getPublicPassedGroups());
 });
 
+function writePassedExport(workbook) {
+  // SheetJS 社区版不写 cell.s.border。只改本接口生成的单表文件，保留无边框的默认样式 0。
+  const bytes = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
+  const zip = xlsx.CFB.read(bytes, { type: "buffer" });
+  const styles = xlsx.CFB.find(zip, "/xl/styles.xml");
+  const sheet = xlsx.CFB.find(zip, "/xl/worksheets/sheet1.xml");
+  const sides = ["left", "right", "top", "bottom"]
+    .map(side => `<${side} style="thin"><color rgb="FFD6DEE7"/></${side}>`).join("");
+  styles.content = Buffer.from(styles.content.toString()
+    .replace('<borders count="1">', '<borders count="2">')
+    .replace("</borders>", `<border>${sides}<diagonal/></border></borders>`)
+    .replace(/<cellXfs count="(\d+)">(<xf [^>]+\/>)(.*?)<\/cellXfs>/, (_, count, normal, rest) => {
+      const bordered = (normal + rest).replaceAll('borderId="0"', 'borderId="1" applyBorder="1"');
+      return `<cellXfs count="${Number(count) + 1}">${normal}${bordered}</cellXfs>`;
+    }));
+  // 原样式索引顺移一位，包括未显式指定样式的表头和空值。
+  sheet.content = Buffer.from(sheet.content.toString().replace(/<c r="([A-Z]+\d+)"(?: s="(\d+)")?/g,
+    (_, ref, index = 0) => `<c r="${ref}" s="${Number(index) + 1}"`));
+  return xlsx.CFB.write(zip, { type: "buffer", fileType: "zip" });
+}
+
 app.post("/api/public/passed/export", (req, res) => {
   const records = Array.isArray(req.body.records) ? req.body.records : [];
   const isApplicantSummary = req.body.view === "summary";
@@ -2090,10 +2111,9 @@ app.post("/api/public/passed/export", (req, res) => {
       }));
 
   const worksheet = xlsx.utils.json_to_sheet(rows, { dateNF: "yyyy-mm-dd" });
-  if (!isApplicantSummary) {
-    for (let row = 2; row <= rows.length + 1; row++) {
-      worksheet[`F${row}`].z = "0.00";
-    }
+  const numericColumns = isApplicantSummary ? ["D", "E"] : ["F"];
+  for (let row = 2; row <= rows.length + 1; row++) {
+    for (const col of numericColumns) worksheet[`${col}${row}`].z = "0.00";
   }
   worksheet["!cols"] = isApplicantSummary
     ? [{ wch: 8 }, { wch: 16 }, { wch: 12 }, { wch: 18 }, { wch: 12 }]
@@ -2111,7 +2131,7 @@ app.post("/api/public/passed/export", (req, res) => {
       ];
   const workbook = xlsx.utils.book_new();
   xlsx.utils.book_append_sheet(workbook, worksheet, isApplicantSummary ? "人员汇总" : "榜单明细");
-  const buffer = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
+  const buffer = writePassedExport(workbook);
   const timestamp = compactChinaDate(new Date()).replace(/-/g, "");
   const filename = `${isApplicantSummary ? "人员汇总" : "成就卡榜单"}筛选结果-${timestamp}.xlsx`;
 
