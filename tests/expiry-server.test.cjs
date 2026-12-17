@@ -52,9 +52,9 @@ test("北京时间9:01启动仅向加签到期群提醒在职有效对象，重�
   write("expiry-dingtalk.json", { webhook, secret, members });
   write("roster.json", { employees: names.slice(0, 4).map(name => ({ name, department: "测试部" })) });
   write("submissions.json", names.map((applicantName, i) => ({
-    id: "test-" + i, applicantName, cardType: "小蜜蜂", reviewDate: "2026-03-31",
+    id: "test-" + i, applicantName, cardType: "小蜜蜂", reviewDate: "2026-04-15",
     reviewStatus: i === 3 ? "不通过" : "通过", resultPublished: i !== 2,
-    ...(i === 1 ? { source: "company-award", cardType: "公司测试卡", reviewDate: "2025-10-07" } : {})
+    ...(i === 1 ? { source: "company-award", cardType: "公司测试卡", reviewDate: "2025-10-15" } : {})
   })));
   const run = (extra = {}) => {
     const child = spawnSync(process.execPath, ["-e", `(${boot.toString()})()`], {
@@ -80,9 +80,13 @@ test("北京时间9:01启动仅向加签到期群提醒在职有效对象，重�
     assert.equal(method, "POST");
     assert.deepEqual(body.at.atUserIds.sort(), ["botUser0", "botUser1"]);
     assert.equal(body.at.isAtAll, false);
-    assert.match(body.markdown.text, /@botUser0[\s\S]*小蜜蜂.*2026-10-01.*今日已失效/);
-    assert.match(body.markdown.text, /@botUser1[\s\S]*公司测试卡.*2026-10-08.*还有7天/);
+    assert.match(body.markdown.text, /@botUser0[\s\S]*小蜜蜂.*2026-10-16.*还有15天/);
+    assert.match(body.markdown.text, /@botUser1[\s\S]*公司测试卡.*2026-10-16.*还有15天/);
   }
+  write("submissions.json", ["2026-04-21", "2026-04-22"].map((reviewDate, i) => ({
+    id: "error-" + i, applicantName: names[i], cardType: "小蜜蜂", reviewDate,
+    reviewStatus: "通过", resultPublished: true
+  })));
   for (const [day, status, reply] of [["2026-10-07", "failed", "310000"], ["2026-10-08", "unknown", "timeout"]]) {
     run({ CLOCK: day + "T09:00:00+08:00", BOT_REPLY: reply });
     const file = path.join(root, "data", "expiry-notices", day + ".json");

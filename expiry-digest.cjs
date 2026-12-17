@@ -47,10 +47,9 @@ function buildExpiryDigest(records, members, today) {
     const lines = [];
     for (const [card, date] of cards) {
       const left = dayNumber(date) - day;
-      if (![0, 1, 7, 30].includes(left)) continue;
+      if (left !== 15) continue;
       const label = card.replace(/[^\p{L}\p{N} （）()·-]/gu, " ").trim() || "成就卡";
-      const status = left ? `还有${left}天` : "今日已失效，可重新申请";
-      lines.push(`- ${label}｜失效日 ${date}（${status}）`);
+      lines.push(`- ${label}｜失效日 ${date}（还有${left}天）`);
     }
     if (!lines.length) continue;
     const id = byName.get(name);
