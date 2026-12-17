@@ -15,10 +15,16 @@ jobs:
         env:
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
           DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          EXPIRY_DINGTALK_CONFIG: ${{ secrets.EXPIRY_DINGTALK_CONFIG }}
+          EXPIRY_DINGTALK_MEMBERS: ${{ secrets.EXPIRY_DINGTALK_MEMBERS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          printf '%s %s\n' "$DEPLOY_HOST" 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHfkQxbKZVbdIkc+1G8C8nPveygekq/71uXwt1Ax2oRt' > ~/.ssh/known_hosts
+          ssh_opts=(-i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes)
+          target="${{ secrets.DEPLOY_USER }}@$DEPLOY_HOST"
 
           tar --exclude='.git' --exclude='node_modules' --exclude='data' --exclude='uploads' -czf /tmp/chengjiujka.tar.gz .
 
@@ -29,16 +35,33 @@ jobs:
           if (webhook) {
             fs.writeFileSync('/tmp/dingtalk-config.json', JSON.stringify({ webhook, secret }), 'utf8');
           }
+          try {
+            const bot = JSON.parse(process.env.EXPIRY_DINGTALK_CONFIG);
+            const members = JSON.parse(process.env.EXPIRY_DINGTALK_MEMBERS);
+            const config = { webhook: bot.webhook, secret: bot.secret, members };
+            if (!config.webhook || !config.secret || config.webhook === webhook || !Array.isArray(members) || !members.length) {
+              throw new Error();
+            }
+            fs.writeFileSync(process.env.RUNNER_TEMP + '/expiry.json', JSON.stringify(config), { mode: 0o600, flag: 'wx' });
+          } catch {
+            console.error('Invalid or missing expiry bot configuration');
+            process.exit(1);
+          }
           NODE
+          unset EXPIRY_DINGTALK_CONFIG EXPIRY_DINGTALK_MEMBERS
 
-          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no /tmp/chengjiujka.tar.gz ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/
+          scp "${ssh_opts[@]}" /tmp/chengjiujka.tar.gz "$target:/tmp/"
           if [ -f /tmp/dingtalk-config.json ]; then
-            scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no /tmp/dingtalk-config.json ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/
+            scp "${ssh_opts[@]}" /tmp/dingtalk-config.json "$target:/tmp/"
           fi
+          scp -p "${ssh_opts[@]}" "$RUNNER_TEMP/expiry.json" "$target:/home/ubuntu/zhuge-ai-lab/chengjiujka/.expiry-${{ github.run_id }}-${{ github.run_attempt }}"
 
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} << 'REMOTE'
+          ssh "${ssh_opts[@]}" "$target" << 'REMOTE'
             set -e
             cd /home/ubuntu/zhuge-ai-lab/chengjiujka
+            staged=.expiry-${{ github.run_id }}-${{ github.run_attempt }}
+            trap 'rm -f -- "$staged"' EXIT
+            test "$(stat -c %a "$staged")" = 600
             PROJECT_NAME=$(basename "$PWD")
             mkdir -p ~/backups/$PROJECT_NAME
 
@@ -68,7 +91,7 @@ jobs:
               [ -d data ] && BACKUP_TARGETS+=(data)
               [ -d uploads ] && BACKUP_TARGETS+=(uploads)
               BACKUP_FILE=~/backups/$PROJECT_NAME/runtime-$(date +%Y%m%d-%H%M%S).tar.gz
-              tar -czf "$BACKUP_FILE" "${BACKUP_TARGETS[@]}"
+              (umask 077; tar -czf "$BACKUP_FILE" "${BACKUP_TARGETS[@]}")
               test -s "$BACKUP_FILE"
               tar -tzf "$BACKUP_FILE" >/dev/null
 
@@ -95,7 +118,8 @@ jobs:
               chmod 600 data/dingtalk-config.json
             fi
             npm install --production
-            STORAGE_DIR="$PWD" node server.js --expiry-check
+            STORAGE_DIR="$PWD" EXPIRY_CHECK_FILE="$staged" node server.js --expiry-check
+            mv -f "$staged" data/expiry-dingtalk.json
 
             if pm2 describe chengjiujka >/dev/null 2>&1; then
               pm2 restart ecosystem.config.js --only chengjiujka --update-env
@@ -110,6 +134,8 @@ jobs:
             fi
 
             curl -fsS --retry 15 --retry-delay 2 --retry-connrefused http://127.0.0.1:4005/api/health
+            test "$(stat -c %a data/expiry-dingtalk.json)" = 600
+            STORAGE_DIR="$PWD" node server.js --expiry-check
             POST_SUBMISSIONS=$(json_count data/submissions.json array)
             POST_USERS=$(json_count data/users.json object)
             POST_UPLOADS=0

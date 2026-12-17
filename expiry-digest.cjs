@@ -4,10 +4,7 @@ function dayNumber(value) {
   return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value) ? ms / 86400000 : NaN;
 }
 
-function buildExpiryDigest(records, members, today) {
-  const day = dayNumber(today);
-  if (!Number.isFinite(day)) throw new Error("提醒日期无效");
-
+function indexExpiryMembers(members) {
   const byName = new Map();
   const idCounts = new Map();
   for (const member of members) {
@@ -16,6 +13,19 @@ function buildExpiryDigest(records, members, today) {
     idCounts.set(id, (idCounts.get(id) || 0) + 1);
     byName.set(name, byName.has(name) ? "" : id);
   }
+  // 保留唯一对应的成员，拒绝钉钉的全员标识 @10。
+  for (const [name, id] of byName) {
+    if (!name || !id || idCounts.get(id) !== 1 || /^(10|all)$/i.test(id) || !/^[a-zA-Z0-9_.-]+$/.test(id)) {
+      byName.delete(name);
+    }
+  }
+  return byName;
+}
+
+function buildExpiryDigest(records, members, today) {
+  const day = dayNumber(today);
+  if (!Number.isFinite(day)) throw new Error("提醒日期无效");
+  const byName = indexExpiryMembers(members);
 
   // 先取同人同卡的最晚失效日，再判断提醒节点，避免续卡后仍提醒旧卡。
   const latest = new Map();
@@ -44,8 +54,7 @@ function buildExpiryDigest(records, members, today) {
     }
     if (!lines.length) continue;
     const id = byName.get(name);
-    // 钉钉的 @10 表示所有人，显式拒绝，且仅接收唯一对应的成员。
-    if (!id || idCounts.get(id) !== 1 || /^(10|all)$/i.test(id) || !/^[a-zA-Z0-9_.-]+$/.test(id)) {
+    if (!id) {
       unmatched.push(name);
       continue;
     }
@@ -61,4 +70,4 @@ function buildExpiryDigest(records, members, today) {
   return { payload, unmatched, count: atUserIds.length };
 }
 
-module.exports = { buildExpiryDigest };
+module.exports = { buildExpiryDigest, indexExpiryMembers };

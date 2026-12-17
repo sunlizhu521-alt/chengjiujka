@@ -6,7 +6,7 @@ const multer = require("multer");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const xlsx = require("xlsx");
-const { buildExpiryDigest } = require("./expiry-digest.cjs");
+const { buildExpiryDigest, indexExpiryMembers } = require("./expiry-digest.cjs");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -28,7 +28,7 @@ const coinRecordsFile = path.join(dataDir, "coin-records.json");
 const coinIntroFile = path.join(dataDir, "coin-intro.json");
 const deletedUsersFile = path.join(dataDir, "deleted-users.json");
 const dingtalkConfigFile = path.join(dataDir, "dingtalk-config.json");
-const expiryConfigFile = path.join(dataDir, "expiry-dingtalk.json");
+const expiryConfigFile = (checkExpiryOnly && process.env.EXPIRY_CHECK_FILE) || path.join(dataDir, "expiry-dingtalk.json");
 const backupDir = path.join(dataDir, "backups");
 const latestBackupFile = path.join(backupDir, "latest-backup.json");
 const jsonFileCache = new Map();
@@ -1638,7 +1638,7 @@ function expirySummary(now) {
   const { active, expired } = groupPublicPassedRecords(readSubmissions(), now);
   const records = active.concat(expired);
   const digest = buildExpiryDigest(records, members || [], today);
-  return { today, config, ...digest };
+  return { today, config, active, ...digest };
 }
 
 async function sendExpiryReminder() {
@@ -2954,8 +2954,16 @@ app.use((err, req, res, next) => {
 
 if (checkExpiryOnly) {
   try {
-    const { today, config, count, unmatched } = expirySummary(new Date());
-    console.log(JSON.stringify({ today, configured: !!config, dueMatched: count, dueUnmatched: unmatched.length }));
+    const { today, config, active, count, unmatched } = expirySummary(new Date());
+    if (process.env.EXPIRY_CHECK_FILE && !config) throw new Error("缺少到期提醒配置");
+    const members = config?.members || [];
+    const index = indexExpiryMembers(members);
+    if (index.size !== members.length) throw new Error("群成员配置重复或无效");
+    const holders = new Set(active.filter(r => r.employmentStatus === "在职").map(r => r.applicantName.trim()));
+    const holdersMatched = [...holders].filter(name => index.has(name)).length;
+    console.log(JSON.stringify({ today, configured: !!config, members: members.length,
+      holdersMatched, holdersUnmatched: holders.size - holdersMatched,
+      dueMatched: count, dueUnmatched: unmatched.length }));
   } catch {
     console.error("到期提醒预检失败，请核对配置和数据");
     process.exitCode = 1;
