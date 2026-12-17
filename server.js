@@ -6,9 +6,11 @@ const multer = require("multer");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const xlsx = require("xlsx");
+const { buildExpiryDigest } = require("./expiry-digest.cjs");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const checkExpiryOnly = process.argv.includes("--expiry-check");
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "3.1415926";
 const SESSION_SECRET = process.env.SESSION_SECRET || `${ADMIN_TOKEN}-chengjiuka-session`;
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
@@ -26,6 +28,7 @@ const coinRecordsFile = path.join(dataDir, "coin-records.json");
 const coinIntroFile = path.join(dataDir, "coin-intro.json");
 const deletedUsersFile = path.join(dataDir, "deleted-users.json");
 const dingtalkConfigFile = path.join(dataDir, "dingtalk-config.json");
+const expiryConfigFile = path.join(dataDir, "expiry-dingtalk.json");
 const backupDir = path.join(dataDir, "backups");
 const latestBackupFile = path.join(backupDir, "latest-backup.json");
 const jsonFileCache = new Map();
@@ -204,15 +207,11 @@ function writeCoinIntro(intro, actorName = "") {
   return normalized;
 }
 
-fs.mkdirSync(dataDir, { recursive: true });
-fs.mkdirSync(uploadDir, { recursive: true });
-
-if (!fs.existsSync(submissionsFile)) {
-  fs.writeFileSync(submissionsFile, "[]", "utf8");
-}
-
-if (!fs.existsSync(coinRecordsFile)) {
-  fs.writeFileSync(coinRecordsFile, "[]", "utf8");
+if (!checkExpiryOnly) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(uploadDir, { recursive: true });
+  if (!fs.existsSync(submissionsFile)) fs.writeFileSync(submissionsFile, "[]", "utf8");
+  if (!fs.existsSync(coinRecordsFile)) fs.writeFileSync(coinRecordsFile, "[]", "utf8");
 }
 
 app.use((req, res, next) => {
@@ -1626,6 +1625,63 @@ function getPublicPassedGroups() {
   return value;
 }
 
+function expirySummary(now) {
+  const today = localDateString(chinaDateOnly(now));
+  const config = readJsonCached(expiryConfigFile, null);
+  const { webhook, secret, members } = config || {};
+  if (fs.existsSync(expiryConfigFile) && (typeof webhook !== "string" || typeof secret !== "string" ||
+      !/^https:\/\/oapi\.dingtalk\.com\/robot\/send\?access_token=[a-zA-Z0-9_-]{32,128}$/.test(webhook) ||
+      !/^SEC[a-zA-Z0-9]{32,100}$/.test(secret) || !Array.isArray(members) || !members.length ||
+      webhook === readDingTalkRuntimeConfig().webhook)) {
+    throw new Error("到期群须单独配置加签机器人和成员");
+  }
+  const { active, expired } = groupPublicPassedRecords(readSubmissions(), now);
+  const records = active.concat(expired);
+  const digest = buildExpiryDigest(records, members || [], today);
+  return { today, config, ...digest };
+}
+
+async function sendExpiryReminder() {
+  if (!fs.existsSync(expiryConfigFile)) return;
+  const { today, config, payload, count, unmatched } = expirySummary(new Date());
+  if (unmatched.length) console.warn(`到期提醒 ${today}：跳过 ${unmatched.length} 位未唯一匹配人员`);
+  if (!payload) return;
+
+  // 先独占当天发送权。超时或重启时投递结果可能未知，不自动重发。
+  const dir = path.join(dataDir, "expiry-notices");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const receipt = path.join(dir, today + ".json");
+  const log = { today, count, skipped: unmatched.length, status: "pending" };
+  try {
+    fs.writeFileSync(receipt, JSON.stringify(log), { flag: "wx", mode: 0o600 });
+  } catch (err) {
+    if (err.code === "EEXIST") return;
+    throw err;
+  }
+  try {
+    const response = await fetch(dingtalkSignedUrl(config.webhook, config.secret), {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
+      headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
+    });
+    const result = await response.json();
+    log.status = response.ok && result?.errcode === 0 ? "accepted" : "failed";
+    if (Number.isInteger(result?.errcode)) log.errcode = result.errcode;
+  } catch {
+    log.status = "unknown";
+  }
+  writeJsonAtomic(receipt, log);
+  console.log(`到期提醒 ${today}：${count} 人，${log.status}`);
+}
+
+function scheduleExpiryReminder() {
+  const morning = 9 * 3600000;
+  const midnight = delayUntilNextChinaMidnight();
+  const afterNine = midnight <= 86400000 - morning;
+  // 九点后启动时补查当天，九点前启动则只排定当天九点。
+  if (afterNine) sendExpiryReminder().catch(() => console.error("到期提醒检查失败，请核对配置和数据"));
+  setTimeout(scheduleExpiryReminder, midnight + morning - (afterNine ? 0 : 86400000));
+}
+
 function findStoredFile(filename) {
   const safeName = path.basename(filename);
   const records = readSubmissions();
@@ -2896,10 +2952,20 @@ app.use((err, req, res, next) => {
   res.status(500).json({ message: "服务器异常，请稍后再试。" });
 });
 
-reconcileSavedRejections();
-scheduleDailyLatestBackup();
-
-app.listen(PORT, () => {
-  readUsers();
-  console.log(`成就卡系统已启动：http://localhost:${PORT}`);
-});
+if (checkExpiryOnly) {
+  try {
+    const { today, config, count, unmatched } = expirySummary(new Date());
+    console.log(JSON.stringify({ today, configured: !!config, dueMatched: count, dueUnmatched: unmatched.length }));
+  } catch {
+    console.error("到期提醒预检失败，请核对配置和数据");
+    process.exitCode = 1;
+  }
+} else {
+  reconcileSavedRejections();
+  scheduleDailyLatestBackup();
+  app.listen(PORT, () => {
+    readUsers();
+    scheduleExpiryReminder();
+    console.log(`成就卡系统已启动：http://localhost:${PORT}`);
+  });
+}

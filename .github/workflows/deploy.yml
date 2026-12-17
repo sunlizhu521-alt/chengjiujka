@@ -95,6 +95,7 @@ jobs:
               chmod 600 data/dingtalk-config.json
             fi
             npm install --production
+            STORAGE_DIR="$PWD" node server.js --expiry-check
 
             if pm2 describe chengjiujka >/dev/null 2>&1; then
               pm2 restart ecosystem.config.js --only chengjiujka --update-env

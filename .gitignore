@@ -5,6 +5,8 @@ data/submissions.json
 data/users.json
 data/*.backup.json
 data/roster.json
+data/expiry-dingtalk.json
+data/expiry-notices/
 data/backups/
 uploads/*
 !uploads/.gitkeep
