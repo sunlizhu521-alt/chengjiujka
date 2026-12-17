@@ -2,10 +2,6 @@ const passedTableBody = document.querySelector("#passedTableBody");
 const passedMessage = document.querySelector("#passedMessage");
 const passedCount = document.querySelector("#passedCount");
 const passedKeyword = document.querySelector("#passedKeyword");
-const passedDepartmentFilter = document.querySelector("#passedDepartmentFilter");
-const passedCardFilter = document.querySelector("#passedCardFilter");
-const passedCardPicker = document.querySelector("#passedCardPicker");
-const passedCardSummary = document.querySelector("#passedCardSummary");
 const passedValidityFilter = document.querySelector("#passedValidityFilter");
 const passedEmploymentFilter = document.querySelector("#passedEmploymentFilter");
 const passedCardCountMin = document.querySelector("#passedCardCountMin");
@@ -34,6 +30,9 @@ const applicantSummaryView = document.querySelector("#applicantSummaryView");
 const localTestApiBase = "http://localhost:3000";
 const configuredApiBase = (window.CHENGJIUKA_API_BASE || localTestApiBase).replace(/\/$/, "");
 const pageSize = 10;
+const departmentPicker = createPassedPicker("Department", "department", "全部部门");
+const cardPicker = createPassedPicker("Card", "cardType", "全部项目");
+const passedPickers = [departmentPicker, cardPicker];
 
 let passedRecords = [];
 let filteredPassedRecords = [];
@@ -43,7 +42,7 @@ let applicantPage = 1;
 let activeTableView = "detail";
 let activePassedFilters = {
   keyword: "",
-  department: "",
+  departments: [],
   cardTypes: [],
   validity: "",
   employmentStatus: "",
@@ -83,46 +82,46 @@ function uniqueSorted(values) {
   );
 }
 
-function renderSelectOptions(select, values, defaultText) {
-  const currentValue = select.value;
-  const options = uniqueSorted(values);
-  select.innerHTML = [
-    `<option value="">${escapeHtml(defaultText)}</option>`,
-    ...options.map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`)
-  ].join("");
-  if (currentValue && options.includes(currentValue)) {
-    select.value = currentValue;
-  }
+function createPassedPicker(prefix, field, allText) {
+  return {
+    field, allText,
+    details: document.querySelector(`#passed${prefix}Picker`),
+    options: document.querySelector(`#passed${prefix}Filter`),
+    summary: document.querySelector(`#passed${prefix}Summary`),
+    selectAll: document.querySelector(`#passed${prefix}SelectAll`)
+  };
 }
 
-function selectedCardTypes() {
-  return Array.from(passedCardFilter.querySelectorAll("input:checked"), (input) => input.value);
+function selectedPickerValues(picker) {
+  return Array.from(picker.options.querySelectorAll("input:checked"), (input) => input.value);
 }
 
-function renderCardFilterSummary() {
-  const count = selectedCardTypes().length;
-  passedCardSummary.textContent = count ? `已选 ${count} 项` : "全部项目";
+function renderPickerSummary(picker) {
+  const total = picker.options.querySelectorAll('input[type="checkbox"]').length;
+  const count = selectedPickerValues(picker).length;
+  picker.summary.textContent = count ? `已选 ${count} 项` : picker.allText;
+  picker.selectAll.disabled = total === 0;
+  picker.selectAll.textContent = total && count === total ? "取消全选" : "全选";
 }
 
 function hydrateFilters() {
-  renderSelectOptions(
-    passedDepartmentFilter,
-    passedRecords.map((item) => item.department),
-    "全部部门"
-  );
-  const selected = new Set(selectedCardTypes());
-  const options = uniqueSorted(passedRecords.map((item) => item.cardType));
-  passedCardFilter.innerHTML = options.map((value) =>
-    `<label><input type="checkbox" value="${escapeHtml(value)}"${selected.has(value) ? " checked" : ""}>${escapeHtml(value)}</label>`
-  ).join("") || "暂无项目";
-  renderCardFilterSummary();
+  for (const picker of passedPickers) {
+    const selected = new Set(selectedPickerValues(picker));
+    const values = passedRecords.map((item) => String(item[picker.field] ?? "").trim());
+    const options = uniqueSorted(values);
+    if (values.includes("")) options.push("");
+    picker.options.innerHTML = options.map((value) =>
+      `<label><input type="checkbox" value="${escapeHtml(value)}"${selected.has(value) ? " checked" : ""}>${escapeHtml(value || "（未填写）")}</label>`
+    ).join("") || "暂无选项";
+    renderPickerSummary(picker);
+  }
 }
 
 function readPassedFilters() {
   return {
     keyword: passedKeyword.value.trim().toLowerCase(),
-    department: passedDepartmentFilter.value,
-    cardTypes: selectedCardTypes(),
+    departments: selectedPickerValues(departmentPicker),
+    cardTypes: selectedPickerValues(cardPicker),
     validity: passedValidityFilter.value,
     employmentStatus: passedEmploymentFilter.value,
     cardCountMin: passedCardCountMin.value.trim(),
@@ -132,7 +131,7 @@ function readPassedFilters() {
 }
 
 function matchesBaseFilters(item) {
-  const { keyword, department, cardTypes, validity, employmentStatus } = activePassedFilters;
+  const { keyword, departments, cardTypes, validity, employmentStatus } = activePassedFilters;
   const haystack = [
     item.applicantName,
     item.department,
@@ -149,8 +148,8 @@ function matchesBaseFilters(item) {
 
   return (
     (!keyword || haystack.includes(keyword)) &&
-    (!department || item.department === department) &&
-    (!cardTypes.length || cardTypes.includes(item.cardType)) &&
+    (!departments.length || departments.includes(String(item.department ?? "").trim())) &&
+    (!cardTypes.length || cardTypes.includes(String(item.cardType ?? "").trim())) &&
     (!validity || item.validity === validity) &&
     (!employmentStatus || item.employmentStatus === employmentStatus)
   );
@@ -468,20 +467,29 @@ async function loadPassedRecords() {
   }
 }
 
-passedCardFilter.addEventListener("change", renderCardFilterSummary);
+for (const picker of passedPickers) {
+  picker.options.addEventListener("change", () => renderPickerSummary(picker));
+  picker.selectAll.addEventListener("click", () => {
+    const options = Array.from(picker.options.querySelectorAll('input[type="checkbox"]'));
+    const checkAll = options.some((option) => !option.checked);
+    options.forEach((option) => { option.checked = checkAll; });
+    renderPickerSummary(picker);
+  });
+}
 
 passedApplyBtn.addEventListener("click", () => {
-  passedCardPicker.open = false;
+  passedPickers.forEach((picker) => { picker.details.open = false; });
   activePassedFilters = readPassedFilters();
   renderPassedRecords(true);
 });
 
 passedResetBtn.addEventListener("click", () => {
   passedKeyword.value = "";
-  passedDepartmentFilter.value = "";
-  passedCardFilter.querySelectorAll("input:checked").forEach((input) => { input.checked = false; });
-  passedCardPicker.open = false;
-  renderCardFilterSummary();
+  for (const picker of passedPickers) {
+    picker.options.querySelectorAll("input:checked").forEach((input) => { input.checked = false; });
+    picker.details.open = false;
+    renderPickerSummary(picker);
+  }
   passedValidityFilter.value = "";
   passedEmploymentFilter.value = "";
   passedCardCountMin.value = "";

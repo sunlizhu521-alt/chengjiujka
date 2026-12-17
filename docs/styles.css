@@ -913,6 +913,14 @@ small {
   cursor: pointer;
 }
 
+.passed-select-all {
+  position: sticky;
+  top: 0;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+}
+
 .passed-card-options input {
   flex: none;
   width: 16px;

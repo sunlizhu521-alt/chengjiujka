@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>成就卡榜单</title>
-    <link rel="stylesheet" href="./styles.css?v=20261217-01" />
+    <link rel="stylesheet" href="./styles.css?v=20261217-02" />
   </head>
   <body>
     <header class="topbar nav-only">
@@ -25,17 +25,24 @@
             <span>关键词</span>
             <input id="passedKeyword" placeholder="姓名、部门、成就卡项目" />
           </label>
-          <label class="field">
-            <span>部门</span>
-            <select id="passedDepartmentFilter">
-              <option value="">全部部门</option>
-            </select>
-          </label>
+          <div class="field">
+            <span id="passedDepartmentLabel">部门</span>
+            <details class="passed-card-picker" id="passedDepartmentPicker">
+              <summary aria-labelledby="passedDepartmentLabel passedDepartmentSummary"><span id="passedDepartmentSummary">全部部门</span></summary>
+              <div class="passed-card-options" role="group" aria-labelledby="passedDepartmentLabel">
+                <button type="button" class="secondary-button passed-select-all" id="passedDepartmentSelectAll" disabled>全选</button>
+                <div id="passedDepartmentFilter">加载中…</div>
+              </div>
+            </details>
+          </div>
           <div class="field">
             <span id="passedCardLabel">成就卡项目</span>
             <details class="passed-card-picker" id="passedCardPicker">
               <summary aria-labelledby="passedCardLabel passedCardSummary"><span id="passedCardSummary">全部项目</span></summary>
-              <div class="passed-card-options" id="passedCardFilter" role="group" aria-labelledby="passedCardLabel">加载中…</div>
+              <div class="passed-card-options" role="group" aria-labelledby="passedCardLabel">
+                <button type="button" class="secondary-button passed-select-all" id="passedCardSelectAll" disabled>全选</button>
+                <div id="passedCardFilter">加载中…</div>
+              </div>
             </details>
           </div>
           <label class="field">
@@ -162,6 +169,6 @@
 
     <script src="./config.js?v=20260701-01" defer></script>
     <script src="./nav.js?v=20260713-03" defer></script>
-    <script src="./passed.js?v=20261217-01" defer></script>
+    <script src="./passed.js?v=20261217-02" defer></script>
   </body>
 </html>
